@@ -1,7 +1,7 @@
 // Overview balance sheet: assets on top, liabilities below, net worth at the bottom. Rows come from the
 // Schwab account, the properties, the Admin-tab loans and the Inputs accounts, plus anything added here by
-// hand or from Plaid. Add, remove, drag to reorder, tag to a Plaid account, and link each liability to the
-// asset it's against. Everything is saved for both users (/api/balance).
+// hand, from Plaid, or from a Vista account read over the VistaBalancer link. Add, remove, drag to reorder, tag
+// to a Plaid or Vista account, and link each liability to the asset it's against. Everything is saved for both users (/api/balance).
 (function () {
   const usd = (n, d = 0) => n == null || !isFinite(n) ? "—" : (n < 0 ? "−" : "") + "$" + Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
   const pct = (n, d = 1) => n == null || !isFinite(n) ? "—" : (n < 0 ? "−" : "") + Math.abs(n * 100).toFixed(d) + "%";
@@ -17,7 +17,7 @@
       else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? "" : v);
     }
-    for (const k of kids.flat()) if (k != null && k !== false) n.append(k.nodeType ? k : document.createTextNode(String(k)));
+    for (const k of kids.flat(Infinity)) if (k != null && k !== false) n.append(k.nodeType ? k : document.createTextNode(String(k)));
     return n;
   };
   const field = (label, input, hint) => h("label", { class: "tax-field" }, h("span", {}, label), input, hint ? h("small", {}, hint) : null);
@@ -39,6 +39,7 @@
 .bs-type { display: inline-block; margin-left: 0.4rem; font-size: 0.7rem; letter-spacing: 0.02em; padding: 0.05rem 0.45rem; border-radius: 999px; background: #eef1f6; color: #4a5b78; vertical-align: middle; }
 .bs-src { display: inline-block; margin-left: 0.3rem; font-size: 0.7rem; padding: 0.05rem 0.45rem; border-radius: 999px; background: #e9f3ec; color: #2e6b45; vertical-align: middle; }
 .bs-src.manual { background: #f3eee4; color: #7a5a1e; }
+.bs-src.vista { background: #e6edf8; color: #1f4480; }
 .bs-auto { display: block; font-size: 0.78rem; color: #7a5a00; margin-top: 0.15rem; }
 .bs-auto button { margin-left: 0.35rem; }
 .bs-gap { height: 1.4rem; }
@@ -74,6 +75,16 @@
     }
     if (onchange) s.addEventListener("change", onchange);
     return s;
+  };
+  // Vista accounts: the ones Vistamark manages, read from VistaBalancer over its link.
+  const vistaAccts = () => (data && data.vista && data.vista.accounts) || [];
+  const vistaName = (a) => `${a.custodian ? `${a.custodian} · ` : ""}${a.name}${a.mask ? ` …${a.mask}` : ""}`;
+  const vistaLabel = (a) => `${vistaName(a)} · ${usd(a.value)}`;
+  const vistaState = () => {
+    const V = (data && data.vista) || { configured: false, missing: [], accounts: [] };
+    if (!V.configured) return `The VistaBalancer link isn't connected yet. This site needs ${(V.missing || []).join(" and ") || "its link settings"} on its Vercel project, matching the link key on VistaBalancer.`;
+    if (V.error) return `The VistaBalancer link didn't answer on the last try (${V.error.code}${V.error.hint ? `: ${V.error.hint}` : ""})${V.readAt ? ` Showing the accounts read ${fmtDate(V.readAt.slice(0, 10))}.` : " Nothing has been read yet."}`;
+    return "";
   };
   const plaidLabel = (a) => `${a.institution} · ${a.shortName || a.name} …${a.mask}${a.current != null ? ` · ${usd(a.current)}` : ""}`;
 
@@ -114,6 +125,7 @@
   function compute(M) {
     const B = data, hidden = new Set(B.balance.hidden || []);
     const plaid = Object.fromEntries(B.plaid.map((a) => [a.id, a]));
+    const vista = Object.fromEntries(vistaAccts().map((a) => [a.id, a]));
     const stored = B.balance.rows || {};
     const list = [];
     const add = (base) => {
@@ -123,6 +135,7 @@
       r.typeInfo = typeOf(r.type) || { label: "", group: "" };
       r.hidden = hidden.has(r.key);
       r.plaidAcct = r.plaidAccountId ? plaid[r.plaidAccountId] || null : null;
+      r.vistaAcct = r.vistaAccountId ? vista[r.vistaAccountId] || null : null;
       list.push(r);
     };
     for (const s of B.system) {
@@ -150,9 +163,12 @@
     for (const [k, r] of Object.entries(stored)) {
       if (!k.startsWith("m:")) continue;
       const a = r.plaidAccountId && plaid[r.plaidAccountId];
-      const v = a ? a.current : r.value;
+      const va = !a && r.vistaAccountId ? vista[r.vistaAccountId] : null;
+      const gone = !a && r.vistaAccountId && !va; // the link no longer lists it: keep the last value, say so
+      const v = a ? a.current : va ? va.value : r.value;
       const d = r.side === "liability" ? M.debts.find((x) => x.key === k) : null;
-      add({ key: k, side: r.side, type: r.type, name: r.name, value: v || 0, rate: d ? d.rate : r.rate, basis: a ? `Plaid ${a.institution} …${a.mask}${a.liability && a.liability.nextDue ? `, next payment due ${fmtDate(a.liability.nextDue)}` : ""}` : `entered${r.asOf ? ` ${fmtDate(r.asOf)}` : ""}`, src: a ? "Plaid" : "Manual", manual: true });
+      add({ key: k, side: r.side, type: r.type, name: r.name, value: v || 0, rate: d ? d.rate : r.rate, src: a ? "Plaid" : va || gone ? "Vista" : "Manual", manual: true,
+        basis: va ? `VistaBalancer${va.custodian ? `, ${va.custodian}` : ""}${va.asOf ? `, ${fmtDate(va.asOf)}` : ""}${B.vista && B.vista.error ? " (link down; last read)" : ""}` : gone ? `VistaBalancer no longer lists this account; value from ${fmtDate(r.asOf)}` : a ? `Plaid ${a.institution} …${a.mask}${a.liability && a.liability.nextDue ? `, next payment due ${fmtDate(a.liability.nextDue)}` : ""}` : `entered${r.asOf ? ` ${fmtDate(r.asOf)}` : ""}` });
     }
     // Linked liabilities against each asset.
     const linkOf = (r) => {
@@ -235,6 +251,26 @@
       if (dis.length) d.append(h("p", { class: "note" }, `Kept off the balance sheet: `, dis.map((a, i) => [i ? ", " : "", h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "dismiss", plaidAccountId: a.id, undo: true }) }, `${a.shortName || a.name} …${a.mask}`)])));
       wrap.append(d);
     }
+    // ----- Vista accounts (VistaBalancer link) not on the balance sheet yet
+    const V = data.vista || { accounts: [] };
+    const vReady = vistaAccts().filter((a) => !a.row && !a.dismissed);
+    const vDis = vistaAccts().filter((a) => a.dismissed && !a.row);
+    if (V.configured && (vReady.length || vDis.length || V.error)) {
+      const d = h("details", { class: "ws-add", open: vReady.length && vReady.length <= 6 ? true : null }, h("summary", {}, `Vista accounts ready to add (${vReady.length})`));
+      const ul = h("ul", { class: "bs-ready" });
+      vReady.forEach((a) => {
+        const t = typeOf(a.suggestedType);
+        ul.append(h("li", {}, `${vistaLabel(a)} `, h("span", { class: "muted small" }, `→ Asset, ${t ? t.label : ""} `),
+          h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "add", row: { side: "asset", type: a.suggestedType, vistaAccountId: a.id } }, "Added.") }, "Add"), " · ",
+          h("button", { type: "button", class: "link-button dark", onclick: () => openAdd("asset", null, a) }, "Add as…"), " · ",
+          h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "dismiss", vistaAccountId: a.id }) }, "Not on the balance sheet")));
+      });
+      d.append(ul);
+      if (vDis.length) d.append(h("p", { class: "note" }, `Kept off the balance sheet: `, vDis.map((a, i) => [i ? ", " : "", h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "dismiss", vistaAccountId: a.id, undo: true }) }, `${a.name}${a.mask ? ` …${a.mask}` : ""}`)])));
+      d.append(h("p", { class: "note" }, vistaState() || `Read from VistaBalancer ${V.readAt ? fmtDate(V.readAt.slice(0, 10)) : "—"}${V.dataDate ? `; custodian files dated ${fmtDate(V.dataDate)}` : ""}. `,
+        " ", h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "vistaRefresh" }, "Read from VistaBalancer.") }, "Refresh")));
+      wrap.append(d);
+    }
     if (T.removed.length) {
       const d = h("details", { class: "ws-add" }, h("summary", {}, `Removed from the balance sheet (${T.removed.length})`));
       d.append(h("ul", {}, T.removed.map((r) => h("li", {}, `${r.name} `, h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "restore", key: r.key }, "Restored.") }, "Restore")))));
@@ -243,11 +279,14 @@
     }
 
     // ----- add form
-    function openAdd(side, plaidAcct) {
+    function openAdd(side, plaidAcct, vistaAcct) {
       const box = side === "asset" ? addBoxA : addBoxL;
-      if (box.firstChild && !plaidAcct) { box.replaceChildren(); return; }
+      if (box.firstChild && !plaidAcct && !vistaAcct) { box.replaceChildren(); return; }
+      const vAvail = side === "asset" ? vistaAccts().filter((a) => !a.row || a.id === (vistaAcct && vistaAcct.id)) : [];
       const avail = data.plaid.filter((a) => (!a.row || a.id === (plaidAcct && plaidAcct.id)) && (a.suggestedSide === side || a.id === (plaidAcct && plaidAcct.id)));
-      const src = h("select", { class: "ws-select" }, h("option", { value: "manual" }, "Enter by hand"), avail.length ? h("option", { value: "plaid" }, "A Plaid account") : null);
+      const src = h("select", { class: "ws-select" }, h("option", { value: "manual" }, "Enter by hand"), avail.length ? h("option", { value: "plaid" }, "A Plaid account") : null,
+        side === "asset" ? h("option", { value: "vista" }, "A Vista account (VistaBalancer link)") : null);
+      const vSel = h("select", { class: "ws-select" }, vAvail.map((a) => h("option", { value: a.id }, vistaLabel(a))));
       const pSel = h("select", { class: "ws-select" }, avail.map((a) => h("option", { value: a.id }, plaidLabel(a))));
       const name = h("input", { type: "text", placeholder: side === "asset" ? "e.g. 1200 Oak Street" : "e.g. Chase Sapphire" });
       const value = h("input", { type: "number", step: "0.01", min: "0", placeholder: side === "asset" ? "value" : "amount owed" });
@@ -257,25 +296,32 @@
       const link = h("select", { class: "ws-select" }, assetOpts.map(([v, l]) => h("option", { value: v }, l)));
       const note = h("p", { class: "note" });
       const sync = () => {
-        const isP = src.value === "plaid";
+        const isP = src.value === "plaid", isV = src.value === "vista";
         pSel.parentElement.style.display = isP ? "" : "none";
-        value.parentElement.style.display = asOf.parentElement.style.display = isP ? "none" : "";
+        vSel.parentElement.style.display = isV && vAvail.length ? "" : "none";
+        value.parentElement.style.display = asOf.parentElement.style.display = isP || isV ? "none" : "";
+        name.placeholder = side === "asset" ? "e.g. 1200 Oak Street" : "e.g. Chase Sapphire";
+        save.disabled = isV && !vAvail.length;
+        if (isV) { const a = vAvail.find((x) => x.id === vSel.value); if (a) { if (vLast !== a.id) typeSel.value = a.suggestedType; vLast = a.id; name.placeholder = vistaName(a); } }
+        else vLast = null;
         if (isP) { const a = data.plaid.find((x) => x.id === pSel.value); if (a) { typeSel.value = a.suggestedType; if (!name.value) name.placeholder = `${a.shortName || a.name} …${a.mask}`; } }
         const t = typeOf(typeSel.value);
-        note.textContent = !isP && t && data.propertyTypes.includes(t.id) && side === "asset" ? "A building gets its own page on the Properties tab, where you add square footage, rent, expenses, leases and its loan." : "";
+        note.textContent = isV ? (vAvail.length ? vistaState() : vistaState() || "Every Vista account VistaBalancer shares is already on the balance sheet.") : !isP && t && data.propertyTypes.includes(t.id) && side === "asset" ? "A building gets its own page on the Properties tab, where you add square footage, rent, expenses, leases and its loan." : "";
       };
-      src.addEventListener("change", sync); pSel.addEventListener("change", sync); typeSel.addEventListener("change", sync);
+      let vLast = null;
       const save = h("button", { type: "button", class: "btn-small" }, side === "asset" ? "Add asset" : "Add liability");
+      src.addEventListener("change", sync); pSel.addEventListener("change", sync); vSel.addEventListener("change", sync); typeSel.addEventListener("change", sync);
       save.addEventListener("click", () => {
-        const isP = src.value === "plaid";
-        run({ op: "add", row: { side, type: typeSel.value, name: name.value || null, plaidAccountId: isP ? pSel.value : null, value: isP ? null : value.value, asOf: asOf.value, rate: rate.value, linkedTo: link.value || null } }, "Added.").then(() => box.replaceChildren());
+        const isP = src.value === "plaid", isV = src.value === "vista";
+        run({ op: "add", row: { side, type: typeSel.value, name: name.value || null, plaidAccountId: isP ? pSel.value : null, vistaAccountId: isV ? vSel.value : null, value: isP || isV ? null : value.value, asOf: asOf.value, rate: rate.value, linkedTo: link.value || null } }, "Added.").then(() => box.replaceChildren());
       });
       box.replaceChildren(h("div", { class: "bs-form" },
-        h("div", { class: "ws-row" }, field("From", src), field("Plaid account", pSel), field("Type", typeSel)),
+        h("div", { class: "ws-row" }, field("From", src), field("Plaid account", pSel), field("Vista account", vSel), field("Type", typeSel)),
         h("div", { class: "ws-row" }, field("Name", name), field(side === "asset" ? "Value $" : "Balance owed $", value), field("As of", asOf),
           side === "liability" ? field("Rate %", rate, "Optional; Plaid fills it for cards and loans it covers") : null, side === "liability" ? field("Linked to", link) : null),
         note, h("div", { class: "ws-row-btns" }, save, h("button", { type: "button", class: "link-button dark", onclick: () => box.replaceChildren() }, "Cancel"))));
       if (plaidAcct) { src.value = "plaid"; pSel.value = plaidAcct.id; }
+      if (vistaAcct) { src.value = "vista"; vSel.value = vistaAcct.id; }
       sync();
       box.scrollIntoView({ block: "nearest" });
     }
@@ -291,7 +337,7 @@
     const saveOrder = (ks) => run({ op: "reorder", side, keys: ks });
     let dragKey = null;
     rows.forEach((r, i) => {
-      const plaidBadge = r.plaidAcct ? h("span", { class: "bs-src", title: `${r.plaidAcct.institution} ${r.plaidAcct.name}` }, `Plaid …${r.plaidAcct.mask}`) : r.src === "Manual" ? h("span", { class: "bs-src manual" }, "Manual") : null;
+      const plaidBadge = r.plaidAcct ? h("span", { class: "bs-src", title: `${r.plaidAcct.institution} ${r.plaidAcct.name}` }, `Plaid …${r.plaidAcct.mask}`) : r.src === "Vista" ? h("span", { class: "bs-src vista", title: r.vistaAcct ? `VistaBalancer link: ${vistaName(r.vistaAcct)}` : "VistaBalancer link" }, `Vista${r.vistaAcct && r.vistaAcct.mask ? ` …${r.vistaAcct.mask}` : ""}`) : r.src === "Manual" ? h("span", { class: "bs-src manual" }, "Manual") : null;
       const nameCell = h("td", { class: "bs-name" }, h("strong", {}, r.name), r.typeInfo.label ? h("span", { class: "bs-type" }, r.typeInfo.label) : null, plaidBadge,
         r.autoMatched && r.plaidAcct ? h("span", { class: "bs-auto" }, `Matched automatically to ${r.plaidAcct.institution} ${r.plaidAcct.shortName || r.plaidAcct.name} …${r.plaidAcct.mask}.`,
           h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "confirm", key: r.key }, "Confirmed.") }, "Confirm"),
@@ -330,25 +376,33 @@
       const isManual = r.key.startsWith("m:");
       const typeSel = typeSelect(side, r.type);
       const name = h("input", { type: "text", value: r.name || "" });
-      const value = h("input", { type: "number", step: "0.01", value: r.manual && !r.plaidAcct ? r.value : "" });
+      const fromFeed = !!(r.plaidAcct || r.vistaAccountId);
+      const value = h("input", { type: "number", step: "0.01", value: r.manual && !fromFeed ? r.value : "" });
       const asOf = h("input", { type: "date", value: (data.balance.rows[r.key] || {}).asOf || today() });
       const rate = h("input", { type: "number", step: "0.01", value: (data.balance.rows[r.key] || {}).rate ?? "" });
       const usedBy = {}; Object.entries(data.balance.rows).forEach(([k, x]) => { if (x.plaidAccountId && !(data.balance.hidden || []).includes(k)) usedBy[x.plaidAccountId] = k; });
       const tagOpts = [["", "Not tagged"]].concat(data.plaid.filter((a) => !usedBy[a.id] || usedBy[a.id] === r.key).map((a) => [a.id, plaidLabel(a)]));
       const tag = h("select", { class: "ws-select" }, tagOpts.map(([v, l]) => { const o = h("option", { value: v }, l); if ((r.plaidAccountId || "") === v) o.selected = true; return o; }));
       const canTag = r.key !== "sys:cash" && !r.key.startsWith("sys:prop:");
+      // A Vista account can be tagged to an asset added here.
+      const vUsed = {}; Object.entries(data.balance.rows).forEach(([k, x]) => { if (x.vistaAccountId && !(data.balance.hidden || []).includes(k)) vUsed[x.vistaAccountId] = k; });
+      const vOpts = [["", "Not tagged"]].concat(vistaAccts().filter((a) => !vUsed[a.id] || vUsed[a.id] === r.key).map((a) => [a.id, vistaLabel(a)]));
+      if (r.vistaAccountId && !r.vistaAcct) vOpts.push([r.vistaAccountId, "No longer listed by VistaBalancer"]);
+      const vTag = h("select", { class: "ws-select" }, vOpts.map(([v, l]) => { const o = h("option", { value: v }, l); if ((r.vistaAccountId || "") === v) o.selected = true; return o; }));
+      const canVista = isManual && side === "asset" && vOpts.length > 1;
       const save = h("button", { type: "button", class: "btn-small" }, "Save");
       save.addEventListener("click", async () => {
         const patch = { type: typeSel.value, name: name.value };
         if (isManual) Object.assign(patch, { value: value.value, asOf: asOf.value, rate: rate.value });
         await run({ op: "update", key: r.key, patch });
+        if (canVista && (vTag.value || null) !== (r.vistaAccountId || null)) await run({ op: "tag", key: r.key, vistaAccountId: vTag.value || null }, "Saved.");
         if (canTag && (tag.value || null) !== (r.plaidAccountId || null)) await run({ op: "tag", key: r.key, plaidAccountId: tag.value || null }, "Saved.");
       });
       const hint = r.key === "sys:portfolio" ? "The value comes from the latest positions (Schwab export, or Plaid's holdings once tagged); the Plaid tag also feeds its transactions into performance, income and tax lots."
         : r.key.startsWith("sys:prop:") ? "Value, rent and loans are on the Properties tab." : r.key.startsWith("sys:loan:") ? "Terms are on the Admin tab; a Plaid tag keeps the balance current." : r.key.startsWith("sys:pm:") ? "Terms are on the Properties tab; a Plaid tag keeps the balance current." : "";
       const ed = h("tr", { class: "bs-edit" }, h("td", { colspan: String(cols.length + 3) }, h("div", { class: "bs-form" },
-        h("div", { class: "ws-row" }, field("Name", name), field("Type", typeSel), canTag ? field("Plaid account", tag) : null),
-        isManual ? h("div", { class: "ws-row" }, r.plaidAcct ? null : field(side === "asset" ? "Value $" : "Balance owed $", value), r.plaidAcct ? null : field("As of", asOf), side === "liability" ? field("Rate %", rate) : null) : null,
+        h("div", { class: "ws-row" }, field("Name", name), field("Type", typeSel), canTag ? field("Plaid account", tag) : null, canVista ? field("Vista account", vTag) : null),
+        isManual ? h("div", { class: "ws-row" }, fromFeed ? null : field(side === "asset" ? "Value $" : "Balance owed $", value), fromFeed ? null : field("As of", asOf), side === "liability" ? field("Rate %", rate) : null) : null,
         hint ? h("p", { class: "note" }, hint) : null,
         h("div", { class: "ws-row-btns" }, save, h("button", { type: "button", class: "link-button dark", onclick: () => ed.remove() }, "Cancel")))));
       tr.after(ed);
