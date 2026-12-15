@@ -43,7 +43,7 @@
       const V = B.vista;
       if (V && V.configured) {
         if (V.error) out.push({ level: "warn", text: `The VistaBalancer link didn't answer (${V.error.code}). Vista accounts show the last values read${V.readAt ? ` on ${fmtDate(V.readAt.slice(0, 10))}` : ""}.`, go: scrollToSheet });
-        const vr = V.accounts.filter((a) => !a.row && !a.dismissed).length;
+        const vr = V.canLink ? V.accounts.filter((a) => !a.row && !a.dismissed).length : 0;
         if (vr) out.push({ level: "info", text: `${vr} Vista account${vr === 1 ? " isn't" : "s aren't"} on the balance sheet yet. Add or dismiss ${vr === 1 ? "it" : "them"} below.`, go: scrollToSheet });
       }
     }
