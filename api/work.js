@@ -15,14 +15,16 @@ import balance from "../lib/handlers/balance.js";
 import archive from "../lib/handlers/archive.js";
 import leases from "../lib/handlers/leases.js";
 import { getFedFunds } from "../lib/fedfunds.js";
+import { refreshVista } from "../lib/vistalink.js";
 
-// Daily (Vercel Cron, 8am Central): Fed Funds, then every Plaid connection into the archive and ledgers.
+// Daily (Vercel Cron, 8am Central): Fed Funds, then every Plaid connection into the archive and ledgers, then the VistaBalancer link.
 async function daily(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (!(process.env.CRON_SECRET && req.headers.authorization === `Bearer ${process.env.CRON_SECRET}`)) return res.status(401).json({ error: "Unauthorized" });
   const out = {};
   try { const ff = await getFedFunds({ force: true }); out.fedfunds = { upper: ff.upper, error: ff.error || null }; } catch (e) { out.fedfunds = { error: e.message }; }
   try { out.plaid = await dailyPlaid(); } catch (e) { out.plaid = { error: e.message }; }
+  try { const v = await refreshVista({ force: true }); out.vista = v.cfg.configured ? { accounts: v.store.accounts.length, dataDate: v.store.dataDate, error: v.store.error ? v.store.error.code : null } : { skipped: "VistaBalancer link not configured" }; } catch (e) { out.vista = { error: e.message }; }
   return res.status(200).json(out);
 }
 
