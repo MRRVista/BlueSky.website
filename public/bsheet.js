@@ -257,7 +257,7 @@
     const V = data.vista || { accounts: [] };
     const vReady = vistaAccts().filter((a) => !a.row && !a.dismissed);
     const vDis = vistaAccts().filter((a) => a.dismissed && !a.row);
-    if (V.configured && (vReady.length || vDis.length || V.error)) {
+    if (V.canLink && V.configured && (vReady.length || vDis.length || V.error)) {
       const d = h("details", { class: "ws-add", open: vReady.length && vReady.length <= 6 ? true : null }, h("summary", {}, `Vista accounts ready to add (${vReady.length})`));
       const ul = h("ul", { class: "bs-ready" });
       vReady.forEach((a) => {
@@ -287,7 +287,7 @@
       const vAvail = side === "asset" ? vistaAccts().filter((a) => !a.row || a.id === (vistaAcct && vistaAcct.id)) : [];
       const avail = data.plaid.filter((a) => (!a.row || a.id === (plaidAcct && plaidAcct.id)) && (a.suggestedSide === side || a.id === (plaidAcct && plaidAcct.id)));
       const src = h("select", { class: "ws-select" }, h("option", { value: "manual" }, "Enter by hand"), avail.length ? h("option", { value: "plaid" }, "A Plaid account") : null,
-        side === "asset" ? h("option", { value: "vista" }, "A Vista account (VistaBalancer link)") : null);
+        side === "asset" && data.vista && data.vista.canLink ? h("option", { value: "vista" }, "A Vista account (VistaBalancer link)") : null);
       const vSel = h("select", { class: "ws-select" }, vAvail.map((a) => h("option", { value: a.id }, vistaLabel(a))));
       const pSel = h("select", { class: "ws-select" }, avail.map((a) => h("option", { value: a.id }, plaidLabel(a))));
       const name = h("input", { type: "text", placeholder: side === "asset" ? "e.g. 1200 Oak Street" : "e.g. Chase Sapphire" });
@@ -392,7 +392,7 @@
       const vOpts = [["", "Not tagged"]].concat(vistaAccts().filter((a) => !vUsed[a.id] || vUsed[a.id] === r.key).map((a) => [a.id, vistaLabel(a)]));
       if (r.vistaAccountId && !r.vistaAcct) vOpts.push([r.vistaAccountId, "No longer listed by VistaBalancer"]);
       const vTag = h("select", { class: "ws-select" }, vOpts.map(([v, l]) => { const o = h("option", { value: v }, l); if ((r.vistaAccountId || "") === v) o.selected = true; return o; }));
-      const canVista = isManual && side === "asset" && vOpts.length > 1;
+      const canVista = isManual && side === "asset" && vOpts.length > 1 && !!(data.vista && data.vista.canLink);
       const save = h("button", { type: "button", class: "btn-small" }, "Save");
       save.addEventListener("click", async () => {
         const patch = { type: typeSel.value, name: name.value };
