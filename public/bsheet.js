@@ -105,7 +105,9 @@
       const r = rows[k] || {};
       const a = r.plaidAccountId && plaid[r.plaidAccountId];
       const x = { ...d, key: k };
-      if (a && a.current != null) { x.balance = a.current; x.source = `Plaid ${a.institution} …${a.mask}; terms from ${d.source}`; x.plaid = true; }
+      // A rate entered here for the loan implied by the positions replaces the assumed one; the Cash Flow change in floating rates still moves it.
+      if (k === "sys:margin" && r.rate != null) { x.rate = r.rate + ((d.rate || 0) - (d.baseRate ?? d.rate ?? 0)); x.baseRate = r.rate; x.rateEntered = true; x.source = `${String(d.source).replace(/; rate assumed.*$/, "")}; rate entered here`; }
+      if (a && a.current != null) { x.balance = a.current; x.source = `Plaid ${a.institution} …${a.mask}; terms from ${x.source}`; x.plaid = true; }
       if (r.linkedTo && d.secures === "other") x.secures = entityOf(r.linkedTo), x.linkedRow = r.linkedTo;
       out.push(x);
     }
@@ -379,7 +381,8 @@
       const fromFeed = !!(r.plaidAcct || r.vistaAccountId);
       const value = h("input", { type: "number", step: "0.01", value: r.manual && !fromFeed ? r.value : "" });
       const asOf = h("input", { type: "date", value: (data.balance.rows[r.key] || {}).asOf || today() });
-      const rate = h("input", { type: "number", step: "0.01", value: (data.balance.rows[r.key] || {}).rate ?? "" });
+      const implied = r.key === "sys:margin";
+      const rate = h("input", { type: "number", step: "0.01", min: "0", max: "30", value: (data.balance.rows[r.key] || {}).rate ?? "", placeholder: implied && r.rate != null ? `${(+r.rate).toFixed(2)} assumed` : null });
       const usedBy = {}; Object.entries(data.balance.rows).forEach(([k, x]) => { if (x.plaidAccountId && !(data.balance.hidden || []).includes(k)) usedBy[x.plaidAccountId] = k; });
       const tagOpts = [["", "Not tagged"]].concat(data.plaid.filter((a) => !usedBy[a.id] || usedBy[a.id] === r.key).map((a) => [a.id, plaidLabel(a)]));
       const tag = h("select", { class: "ws-select" }, tagOpts.map(([v, l]) => { const o = h("option", { value: v }, l); if ((r.plaidAccountId || "") === v) o.selected = true; return o; }));
@@ -394,15 +397,18 @@
       save.addEventListener("click", async () => {
         const patch = { type: typeSel.value, name: name.value };
         if (isManual) Object.assign(patch, { value: value.value, asOf: asOf.value, rate: rate.value });
-        await run({ op: "update", key: r.key, patch });
+        if (implied) patch.rate = rate.value;
+        await run({ op: "update", key: r.key, patch }, "Saved.");
         if (canVista && (vTag.value || null) !== (r.vistaAccountId || null)) await run({ op: "tag", key: r.key, vistaAccountId: vTag.value || null }, "Saved.");
         if (canTag && (tag.value || null) !== (r.plaidAccountId || null)) await run({ op: "tag", key: r.key, plaidAccountId: tag.value || null }, "Saved.");
       });
       const hint = r.key === "sys:portfolio" ? "The value comes from the latest positions (Schwab export, or Plaid's holdings once tagged); the Plaid tag also feeds its transactions into performance, income and tax lots."
-        : r.key.startsWith("sys:prop:") ? "Value, rent and loans are on the Properties tab." : r.key.startsWith("sys:loan:") ? "Terms are on the Admin tab; a Plaid tag keeps the balance current." : r.key.startsWith("sys:pm:") ? "Terms are on the Properties tab; a Plaid tag keeps the balance current." : "";
+        : r.key.startsWith("sys:prop:") ? "Value, rent and loans are on the Properties tab." : r.key.startsWith("sys:loan:") ? "Terms are on the Admin tab; a Plaid tag keeps the balance current." : r.key.startsWith("sys:pm:") ? "Terms are on the Properties tab; a Plaid tag keeps the balance current."
+        : implied ? "This loan comes from the margin balance on the positions export. Leave the rate blank to use the Fed Funds upper bound + 0.75%. The Cash Flow tab's change in floating rates is added on top." : "";
       const ed = h("tr", { class: "bs-edit" }, h("td", { colspan: String(cols.length + 3) }, h("div", { class: "bs-form" },
         h("div", { class: "ws-row" }, field("Name", name), field("Type", typeSel), canTag ? field("Plaid account", tag) : null, canVista ? field("Vista account", vTag) : null),
         isManual ? h("div", { class: "ws-row" }, fromFeed ? null : field(side === "asset" ? "Value $" : "Balance owed $", value), fromFeed ? null : field("As of", asOf), side === "liability" ? field("Rate %", rate) : null) : null,
+        implied ? h("div", { class: "ws-row" }, field("Rate %", rate)) : null,
         hint ? h("p", { class: "note" }, hint) : null,
         h("div", { class: "ws-row-btns" }, save, h("button", { type: "button", class: "link-button dark", onclick: () => ed.remove() }, "Cancel")))));
       tr.after(ed);
