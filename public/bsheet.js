@@ -2,6 +2,8 @@
 // Schwab account, the properties, the Admin-tab loans and the Inputs accounts, plus anything added here by
 // hand, from Plaid, or from a Vista account read over the VistaBalancer link. Add, remove, drag to reorder, tag
 // to a Plaid or Vista account, and link each liability to the asset it's against. Everything is saved for both users (/api/balance).
+// An asset can carry a Vista tag and a Plaid tag together: the server compares the two feeds (lib/pair.js, `pairs` in
+// the answer), one supplies the value, and the row says how far apart they are. Either one carries the row alone.
 (function () {
   const usd = (n, d = 0) => n == null || !isFinite(n) ? "—" : (n < 0 ? "−" : "") + "$" + Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
   const pct = (n, d = 1) => n == null || !isFinite(n) ? "—" : (n < 0 ? "−" : "") + Math.abs(n * 100).toFixed(d) + "%";
@@ -42,6 +44,10 @@
 .bs-src.vista { background: #e6edf8; color: #1f4480; }
 .bs-auto { display: block; font-size: 0.78rem; color: #7a5a00; margin-top: 0.15rem; }
 .bs-auto button { margin-left: 0.35rem; }
+.bs-pair { display: block; font-size: 0.78rem; color: #4a5b78; margin-top: 0.15rem; }
+.bs-pair.ok::before { content: "✓ "; color: #2e6b45; }
+.bs-pair.differs { color: #a33a12; }
+.bs-pair button { margin-left: 0.35rem; }
 .bs-gap { height: 1.4rem; }
 .bs-nw { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; margin: 0.9rem 0 0.4rem; padding: 0.8rem 1rem; background: #0c1c36; color: #eef3f8; border-radius: 8px; }
 .bs-nw strong { font-size: 1.35rem; font-weight: 400; color: var(--gold); font-variant-numeric: tabular-nums; }
@@ -88,6 +94,22 @@
   };
   const plaidLabel = (a) => `${a.institution} · ${a.shortName || a.name} …${a.mask}${a.current != null ? ` · ${usd(a.current)}` : ""}`;
 
+  // Vista and Plaid on one row: what each says, in a line under the row's name.
+  const pairText = (P) => {
+    if (!P || !P.vista || !P.plaid) return null;
+    const v = P.vista, p = P.plaid;
+    const side = (label, x, missing) => (x.value != null ? `${label} ${usd(x.value)}${x.asOf ? ` (${fmtDate(x.asOf)})` : ""}` : `${label}: ${missing}`);
+    const both = `${side("Vista", v, v.listed ? "no value" : "no longer listed")} · ${side("Plaid", p, p.listed ? "no balance" : "no longer connected")}`;
+    const gap = P.diff != null ? `${usd(Math.abs(P.diff))} apart (${pct(Math.abs(P.pct), 2)})` : null;
+    if (P.status === "agree") return { cls: "ok", text: `${both} · they agree${P.diff ? ` within ${usd(Math.abs(P.diff))}` : ""}` };
+    if (P.status === "timing") return { cls: "", text: `${both} · ${gap}, dated ${Math.abs(P.daysApart)} day${Math.abs(P.daysApart) === 1 ? "" : "s"} apart` };
+    if (P.status === "differs") return { cls: "differs", text: `${both} · ${gap}: more than timing explains` };
+    return { cls: "", text: `${both}. Using ${P.lead === "plaid" ? "Plaid" : P.lead === "vista" ? "Vista" : "the last value saved"}${P.why ? `: ${P.why}` : ""}.` };
+  };
+  const pairLead = (P) => (P && P.vista && P.plaid && P.vista.value != null && P.plaid.value != null ? ` Value from ${P.lead === "plaid" ? "Plaid" : "Vista"}${P.why ? ` (${P.why})` : ""}.` : "");
+  const suggestFor = (key) => ((data && data.pairSuggest) || []).filter((x) => x.key === key);
+  const doubleFor = (key) => ((data && data.pairDoubles) || []).find((x) => x.key === key);
+
   // Row key for each forecast debt, and the forecast entity each asset row stands for.
   const debtKey = (d) => (String(d.id).startsWith("pm-") ? `sys:pm:${d.id.slice(3)}` : d.id === "margin-implied" ? "sys:margin" : String(d.id).startsWith("m:") ? d.id : `sys:loan:${d.id}`);
   const entityOf = (assetKey) => (assetKey === "sys:portfolio" ? "portfolio" : assetKey && assetKey.startsWith("sys:prop:") ? assetKey.slice(9) : "other");
@@ -133,7 +155,7 @@
     const add = (base) => {
       // Saved type, name, tag and link win; the computed value and its basis always come from the data.
       const r = { ...base, ...(stored[base.key] || {}) };
-      for (const k of ["value", "basis", "src", "rate", "debt", "missing", "manual", "archived"]) if (k in base) r[k] = base[k];
+      for (const k of ["value", "basis", "src", "rate", "debt", "missing", "manual", "archived", "pair"]) if (k in base) r[k] = base[k];
       r.typeInfo = typeOf(r.type) || { label: "", group: "" };
       r.hidden = hidden.has(r.key);
       r.plaidAcct = r.plaidAccountId ? plaid[r.plaidAccountId] || null : null;
@@ -165,12 +187,15 @@
     for (const [k, r] of Object.entries(stored)) {
       if (!k.startsWith("m:")) continue;
       const a = r.plaidAccountId && plaid[r.plaidAccountId];
-      const va = !a && r.vistaAccountId ? vista[r.vistaAccountId] : null;
-      const gone = !a && r.vistaAccountId && !va; // the link no longer lists it: keep the last value, say so
-      const v = a ? a.current : va ? va.value : r.value;
+      const P = r.side === "asset" && B.pairs ? B.pairs[k] : null;
+      // Both feeds, or one: the server has said which supplies the value (Vista, unless it has fallen behind).
+      const lead = P ? P.lead : a ? "plaid" : r.vistaAccountId && vista[r.vistaAccountId] ? "vista" : "stored";
+      const va = lead !== "plaid" && r.vistaAccountId ? vista[r.vistaAccountId] : null;
+      const gone = lead === "stored" && r.vistaAccountId && !va; // the link no longer lists it: keep the last value, say so
+      const v = P && P.value != null ? P.value : lead === "plaid" && a ? a.current : va ? va.value : r.value;
       const d = r.side === "liability" ? M.debts.find((x) => x.key === k) : null;
-      add({ key: k, side: r.side, type: r.type, name: r.name, value: v || 0, rate: d ? d.rate : r.rate, src: a ? "Plaid" : va || gone ? "Vista" : "Manual", manual: true,
-        basis: va ? `VistaBalancer${va.custodian ? `, ${va.custodian}` : ""}${va.asOf ? `, ${fmtDate(va.asOf)}` : ""}${B.vista && B.vista.error ? " (link down; last read)" : ""}` : gone ? `VistaBalancer no longer lists this account; value from ${fmtDate(r.asOf)}` : a ? `Plaid ${a.institution} …${a.mask}${a.liability && a.liability.nextDue ? `, next payment due ${fmtDate(a.liability.nextDue)}` : ""}` : `entered${r.asOf ? ` ${fmtDate(r.asOf)}` : ""}` });
+      add({ key: k, side: r.side, type: r.type, name: r.name, value: v || 0, rate: d ? d.rate : r.rate, src: lead === "plaid" && a ? "Plaid" : va || gone ? "Vista" : "Manual", manual: true, pair: P || null,
+        basis: lead === "plaid" && a && r.vistaAccountId ? `Plaid ${a.institution} …${a.mask}${P && P.asOf ? `, ${fmtDate(P.asOf)}` : ""}${P && P.why ? ` (${P.why})` : ""}` : va ? `VistaBalancer${va.custodian ? `, ${va.custodian}` : ""}${va.asOf ? `, ${fmtDate(va.asOf)}` : ""}${B.vista && B.vista.error ? " (link down; last read)" : ""}` : gone ? `VistaBalancer no longer lists this account; value from ${fmtDate(r.asOf)}` : a ? `Plaid ${a.institution} …${a.mask}${a.liability && a.liability.nextDue ? `, next payment due ${fmtDate(a.liability.nextDue)}` : ""}` : `entered${r.asOf ? ` ${fmtDate(r.asOf)}` : ""}` });
     }
     // Linked liabilities against each asset.
     const linkOf = (r) => {
@@ -243,6 +268,11 @@
       const ul = h("ul", { class: "bs-ready" });
       ready.forEach((a) => {
         const t = typeOf(a.suggestedType);
+        // Already on the sheet as a Vista account: tie the two together instead of adding it a second time.
+        const twin = ((data.pairReady || {}).plaid || {})[a.id], twinRow = twin && T.assets.find((x) => x.key === twin);
+        if (twinRow) { ul.append(h("li", {}, `${plaidLabel(a)} `, h("span", { class: "muted small" }, `→ already on the balance sheet as ${twinRow.name} (Vista) `),
+          h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "tag", key: twin, plaidAccountId: a.id }, "Linked. The two are now compared on every read.") }, "Link the two"), " · ",
+          h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "dismiss", plaidAccountId: a.id }) }, "Not on the balance sheet"))); return; }
         ul.append(h("li", {}, `${plaidLabel(a)} `, h("span", { class: "muted small" }, `→ ${a.suggestedSide === "liability" ? "Liability" : "Asset"}, ${t ? t.label : ""} `),
           h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "add", row: { side: a.suggestedSide, type: a.suggestedType, plaidAccountId: a.id } }, "Added.") }, "Add"), " · ",
           h("button", { type: "button", class: "link-button dark", onclick: () => openAdd(a.suggestedSide, a) }, "Add as…"), " · ",
@@ -262,6 +292,10 @@
       const ul = h("ul", { class: "bs-ready" });
       vReady.forEach((a) => {
         const t = typeOf(a.suggestedType);
+        const twin = ((data.pairReady || {}).vista || {})[a.id], twinRow = twin && T.assets.find((x) => x.key === twin);
+        if (twinRow) { ul.append(h("li", {}, `${vistaLabel(a)} `, h("span", { class: "muted small" }, `→ already on the balance sheet as ${twinRow.name} (Plaid) `),
+          h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "tag", key: twin, vistaAccountId: a.id }, "Linked. The two are now compared on every read.") }, "Link the two"), " · ",
+          h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "dismiss", vistaAccountId: a.id }) }, "Not on the balance sheet"))); return; }
         ul.append(h("li", {}, `${vistaLabel(a)} `, h("span", { class: "muted small" }, `→ Asset, ${t ? t.label : ""} `),
           h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "add", row: { side: "asset", type: a.suggestedType, vistaAccountId: a.id } }, "Added.") }, "Add"), " · ",
           h("button", { type: "button", class: "link-button dark", onclick: () => openAdd("asset", null, a) }, "Add as…"), " · ",
@@ -339,11 +373,26 @@
     const saveOrder = (ks) => run({ op: "reorder", side, keys: ks });
     let dragKey = null;
     rows.forEach((r, i) => {
-      const plaidBadge = r.plaidAcct ? h("span", { class: "bs-src", title: `${r.plaidAcct.institution} ${r.plaidAcct.name}` }, `Plaid …${r.plaidAcct.mask}`) : r.src === "Vista" ? h("span", { class: "bs-src vista", title: r.vistaAcct ? `VistaBalancer link: ${vistaName(r.vistaAcct)}` : "VistaBalancer link" }, `Vista${r.vistaAcct && r.vistaAcct.mask ? ` …${r.vistaAcct.mask}` : ""}`) : r.src === "Manual" ? h("span", { class: "bs-src manual" }, "Manual") : null;
+      const pBadge = r.plaidAcct ? h("span", { class: "bs-src", title: `${r.plaidAcct.institution} ${r.plaidAcct.name}` }, `Plaid …${r.plaidAcct.mask}`) : null;
+      const vBadge = r.vistaAccountId ? h("span", { class: "bs-src vista", title: r.vistaAcct ? `VistaBalancer link: ${vistaName(r.vistaAcct)}` : "VistaBalancer link" }, `Vista${r.vistaAcct && r.vistaAcct.mask ? ` …${r.vistaAcct.mask}` : ""}`) : null;
+      const plaidBadge = vBadge || pBadge ? [vBadge, pBadge] : r.src === "Manual" ? h("span", { class: "bs-src manual" }, "Manual") : null;
+      const pt = pairText(r.pair);
+      const pairLine = pt ? h("span", { class: `bs-pair ${pt.cls}` }, pt.text, pairLead(r.pair)) : null;
+      // A partner found in the other feed by the account's last four digits: one click ties them together.
+      const offers = suggestFor(r.key).map((x) => {
+        const acct = x.add === "plaid" ? data.plaid.find((a) => a.id === x.id) : vistaAccts().find((a) => a.id === x.id);
+        if (!acct) return null;
+        return h("span", { class: "bs-pair" }, x.add === "plaid" ? `Plaid has this account too: ${plaidLabel(acct)}.` : `VistaBalancer has this account too: ${vistaLabel(acct)}.`,
+          h("button", { type: "button", class: "link-button dark", onclick: () => run(x.add === "plaid" ? { op: "tag", key: r.key, plaidAccountId: x.id } : { op: "tag", key: r.key, vistaAccountId: x.id }, "Linked. The two are now compared on every read.") }, "Link the two"));
+      });
+      const dbl = doubleFor(r.key);
+      const dblRow = dbl ? rows.find((x) => x.key === dbl.other) : null;
+      const dblLine = dblRow ? h("span", { class: "bs-pair differs" }, `Looks like the same account as ${dblRow.name} (both end ${dbl.mask}), so it may be counted twice. Remove one of the two rows.`) : null;
       const nameCell = h("td", { class: "bs-name" }, h("strong", {}, r.name), r.typeInfo.label ? h("span", { class: "bs-type" }, r.typeInfo.label) : null, plaidBadge,
         r.autoMatched && r.plaidAcct ? h("span", { class: "bs-auto" }, `Matched automatically to ${r.plaidAcct.institution} ${r.plaidAcct.shortName || r.plaidAcct.name} …${r.plaidAcct.mask}.`,
           h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "confirm", key: r.key }, "Confirmed.") }, "Confirm"),
           h("button", { type: "button", class: "link-button dark", onclick: () => toggleEdit(r, tr) }, "Change")) : null,
+        pairLine, offers, dblLine,
         r.missing ? h("span", { class: "bs-auto" }, "No value yet.") : null);
       const mv = h("span", { class: "bs-mv" },
         h("button", { type: "button", title: "Move up", "aria-label": `Move ${r.name} up`, disabled: i === 0 ? true : null, onclick: () => { const k = keys.slice(); [k[i - 1], k[i]] = [k[i], k[i - 1]]; saveOrder(k); } }, "▲"),
@@ -404,6 +453,7 @@
       });
       const hint = r.key === "sys:portfolio" ? "The value comes from the latest positions (Schwab export, or Plaid's holdings once tagged); the Plaid tag also feeds its transactions into performance, income and tax lots."
         : r.key.startsWith("sys:prop:") ? "Value, rent and loans are on the Properties tab." : r.key.startsWith("sys:loan:") ? "Terms are on the Admin tab; a Plaid tag keeps the balance current." : r.key.startsWith("sys:pm:") ? "Terms are on the Properties tab; a Plaid tag keeps the balance current."
+        : isManual && side === "asset" && (canVista || r.vistaAccountId) ? `Tag a Vista account, a Plaid account, or both. With both, the row uses Vista's value and checks it against Plaid's on every read; Plaid takes over if VistaBalancer falls more than a few days behind, and either one carries the row alone if the other goes away.${r.pair && r.pair.isPortfolio ? " This Plaid account is the one the Performance, Income and Tax Plan tabs are built from." : ""}`
         : implied ? "This loan comes from the margin balance on the positions export. Leave the rate blank to use the Fed Funds upper bound + 0.75%. The Cash Flow tab's change in floating rates is added on top." : "";
       const ed = h("tr", { class: "bs-edit" }, h("td", { colspan: String(cols.length + 3) }, h("div", { class: "bs-form" },
         h("div", { class: "ws-row" }, field("Name", name), field("Type", typeSel), canTag ? field("Plaid account", tag) : null, canVista ? field("Vista account", vTag) : null),

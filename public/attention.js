@@ -39,6 +39,16 @@
       if (auto) out.push({ level: "info", text: `${auto} balance sheet row${auto === 1 ? " was" : "s were"} matched to Plaid automatically. Confirm or change each below.`, go: scrollToSheet });
       const ready = B.plaid.filter((a) => !a.row && !a.dismissed).length;
       if (ready) out.push({ level: "info", text: `${ready} Plaid account${ready === 1 ? " isn't" : "s aren't"} on the balance sheet yet. Add or dismiss ${ready === 1 ? "it" : "them"} below.`, go: scrollToSheet });
+      // Vista and Plaid on the same account
+      const nm = (k) => (B.balance.rows[k] && B.balance.rows[k].name) || (B.system.find((x) => x.key === k) || {}).name || "another row";
+      const usd0 = (n) => "$" + Math.round(Math.abs(n)).toLocaleString("en-US");
+      for (const [k, P] of Object.entries(B.pairs || {})) {
+        if (P.status === "differs") out.push({ level: "warn", text: `${nm(k)}: VistaBalancer and Plaid are ${usd0(P.diff)} apart (${(Math.abs(P.pct) * 100).toFixed(1)}%), more than timing explains.`, go: scrollToSheet });
+        else if (P.status === "vista-missing" || P.status === "plaid-missing" || P.status === "both-missing") out.push({ level: P.status === "both-missing" ? "warn" : "info", text: `${nm(k)}: ${P.why}${P.status === "both-missing" ? "" : `; the row is running on ${P.lead === "plaid" ? "Plaid" : "Vista"} alone`}.`, go: scrollToSheet });
+      }
+      for (const d2 of B.pairDoubles || []) out.push({ level: "warn", text: `${nm(d2.key)} and ${nm(d2.other)} look like the same account (both end ${d2.mask}); it may be counted twice.`, go: scrollToSheet });
+      const sg = (B.pairSuggest || []).length;
+      if (sg) out.push({ level: "info", text: `${sg} account${sg === 1 ? " is" : "s are"} in both VistaBalancer and Plaid but tied to only one. Link the two on the balance sheet so they check each other.`, go: scrollToSheet });
       // VistaBalancer link
       const V = B.vista;
       if (V && V.configured) {
