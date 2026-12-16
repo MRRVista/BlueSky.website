@@ -81,6 +81,10 @@
     {
       "source": "/api/leases",
       "destination": "/api/work?r=leases"
+    },
+    {
+      "source": "/api/canvass",
+      "destination": "/api/work?r=canvass"
     }
   ],
   "headers": [

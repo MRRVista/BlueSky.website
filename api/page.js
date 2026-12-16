@@ -193,6 +193,9 @@ export default async function handler(req, res) {
     return res.end();
   }
   const page = req.query.p === "account" ? accountPage(session.email) : req.query.p === "upload" ? uploadPage(session.email) : homePage(session.email);
+  // Canvass tabs run in sandboxed frames written from a string. Frames on this site may load nothing from the
+  // network except Plaid Link, so a tab can't send what it is shown anywhere by navigating its own frame.
+  res.setHeader("Content-Security-Policy", "frame-src https://cdn.plaid.com https://*.plaid.com");
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   return res.status(200).send(page);
 }
