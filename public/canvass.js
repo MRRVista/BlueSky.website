@@ -75,7 +75,7 @@
         const nameOf = Object.fromEntries(T.assets.map((a) => [a.key, a.name]));
         D.netWorth = { totalAssets: T.totalAssets, totalLiabilities: T.totalLiab, netWorth: T.netWorth };
         D.assets = T.assets.map((a) => ({ key: a.key, name: a.name, type: a.typeInfo.label, group: a.typeInfo.group, value: a.value, debtAgainstIt: a.debt, equity: a.equity, valueBasis: cut(a.basis, 200), source: a.src }));
-        D.liabilities = T.liabs.map((l) => ({ key: l.key, name: l.name, type: l.typeInfo.label, balance: l.value, ratePct: l.rate ?? null, securedByKey: l.link || null, securedByName: nameOf[l.link] || null,
+        D.liabilities = T.liabs.map((l) => ({ key: l.key, name: l.name, type: l.typeInfo.label, balance: l.value, ratePct: l.rate || null /* a blank rate reaches here as 0 */, securedByKey: l.link || null, securedByName: nameOf[l.link] || null,
           lender: (l.plaidAcct && l.plaidAcct.institution) || (l.debt && l.debt.lender) || null, maturity: (l.debt && l.debt.maturity) || null, balanceBasis: cut(l.basis, 200), source: l.src, notes: cut(l.notes) || null }));
       } catch (e) { console.error("canvass balance sheet", e); }
       try {
