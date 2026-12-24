@@ -347,7 +347,7 @@
     if (gap > 0 || ownGap != null) notes.push({ key: "opexGap", label: "Costs not in the bank", used: gap, bank: 0, own: ownGap != null, why: ownGap != null ? "Entered by hand" : `Expenses are assumed to match the pro forma's ${usd(base)}, with the difference paid by card or from another account.` });
     const broker = (p.review || []).filter((r) => r.recognized && r.suggested.category === "Leasing commissions" && r.date > addMonths(d, -12));
     if (broker.length) { const t = sum(broker, (r) => -r.amount); notes.push({ label: "Leasing commissions", used: t, bank: t, assumedCategory: "Leasing commissions", why: "Payments to real estate brokers, assumed to be leasing commissions and left out of net operating income. Confirm or change them under To review." }); }
-    if (k.open.in > 0) notes.push({ label: "Unidentified deposits", used: 0, bank: k.open.in, why: "Assumed to be owner money or financing, so not counted as rent. Pick their categories under To review." });
+    if (k.open.in > 0) notes.push({ label: "Unidentified deposits", used: 0, bank: k.open.in, why: "Not counted as rent. The site can't tell who paid, or the amount and time of the month don't repeat the way rent does. Pick their categories under To review." });
     // Debt: with no payment terms on file, the size of the bank payments says whether principal is being paid.
     let ds = cost.interest + cost.principal, debtEst = false, amortYears = 0, debtWhat = cost.principal ? "debt service" : "interest only";
     if (cost.interest > 0 && !cost.principal) {
@@ -357,8 +357,20 @@
       notes.push({ key: "amort", unit: "years", label: "Loan payoff, years", used: years, bank: null, own: own != null, why: own != null ? `Entered by hand${own ? "" : " (0 means interest only)"}` : years ? `No payment terms are on file. Bank payments of about ${usd(monthly)} a month are more than the interest, so the loan is assumed to pay off over ${AMORT} years: ${usd(ds)} a year of principal and interest.` : `No payment terms are on file${monthly ? `, and bank payments of about ${usd(monthly)} a month don't show principal` : ""}, so the loan is assumed to be interest only.` });
     }
     const all = k.rows.concat(rows), tot = (f) => sum(all.filter(f), (r) => r.amount);
-    const gross = tot((r) => r.income), opex = tot((r) => !r.income && !r.capital), mark = (f) => (rows.some((r) => r.est && !r.capital && f(r)) ? "*" : "");
-    return { rows, notes, gross, opex, noi: gross - opex, ds, debtWhat, amortYears, star: { rent: mark((r) => r.income), opex: mark((r) => !r.income), noi: mark(() => true), ds: debtEst ? "*" : "" } };
+    // Rent that comes unevenly and has stepped up (a new tenant, say) makes the last 12 months too low a guide to the next 12.
+    // Everything that looks ahead uses the current annual rent instead; the month-by-month table stays as the bank has it.
+    const collected = tot((r) => r.income), ownNow = entered("rentNow"), inMonth = (m) => tot((r) => r.income && r.date.slice(0, 7) === m);
+    let current = null;
+    if (ownNow != null || !steady) {
+      // This month counts as one of the six once its rent is in.
+      const curIn = inMonth(cur) >= med(full.slice(-5).map(inMonth)), six = curIn ? full.slice(-5).concat([cur]) : full.slice(-6), pace = Math.round((sum(six, inMonth) * 2) / 1e4) * 1e4, up = pace > collected * 1.05;
+      if (ownNow != null || up) current = { value: ownNow != null ? ownNow : pace, own: ownNow != null };
+      notes.unshift({ key: "rentNow", label: "Current annual rent", used: current ? current.value : collected, bank: collected, own: ownNow != null, why: ownNow != null ? "Entered by hand. Used for everything that looks ahead; the months below stay as the bank has them."
+        : up ? `Rent has stepped up: ${ymLabel(six[0])} to ${ymLabel(six[5])} brought in ${usd(sum(six, inMonth))}, doubled to a year. Used for everything that looks ahead, in place of the ${usd(collected)} collected over the last 12 months.` : "No clear step up in rent over the last six months, so the last 12 months are used." });
+    }
+    const gross = current ? current.value : collected, opex = tot((r) => !r.income && !r.capital), mark = (f) => (rows.some((r) => r.est && !r.capital && f(r)) ? "*" : "");
+    const rentStar = current ? (current.own ? "" : "*") : mark((r) => r.income), costStar = mark((r) => !r.income);
+    return { rows, notes, gross, collected, current, opex, noi: gross - opex, ds, debtWhat, amortYears, star: { rent: rentStar, opex: costStar, noi: rentStar || costStar, ds: debtEst ? "*" : "" } };
   }
   // Each assumption, with a box to put the real figure in its place.
   function estimateNotes(p, pid, E, after) {
@@ -389,7 +401,16 @@
       const inc = avg((r) => r.income), out = avg((r) => !r.income), gone = full.filter((m) => !have.includes(m));
       sec.append(h("p", { class: "note" }, h("strong", {}, "Estimated full year: "), `${usd(inc)} income, ${usd(out)} operating expenses, ${usd(inc - out)} net operating income. This is the average of the ${have.length} months with rent on file, times 12; ${gone.length} month${gone.length === 1 ? " has" : "s have"} none (${gone.map(ymLabel).join(", ")}). It isn't used in the figures at the top.`));
     }
+    if (E && E.current) sec.append(h("p", { class: "note" }, `This table is what came in. The figures at the top, and everything that looks ahead, use the current annual rent of ${usd(E.gross)}${E.star.rent}.`));
     if (E && E.notes.length) sec.append(...estimateNotes(p, pid, E, after));
+    // The deposits with no payer's name, and what their pattern says.
+    const blank = (p.review || []).filter((r) => r.unnamed && r.amount > 0 && r.date > addMonths(today(), -12)), yes = blank.filter((r) => r.recognized), no = blank.filter((r) => !r.recognized);
+    if (blank.length) {
+      const noSum = sum(no, (r) => r.amount), cap = sum(k.rows.filter((r) => r.capital), (r) => r.amount);
+      sec.append(h("h4", { class: "inc-head" }, "Deposits with no payer's name"),
+        h("p", { class: "note" }, `Judged by pattern: rent comes in similar amounts at a similar time of the month. ${yes.length} of ${blank.length} look like rent (${usd(sum(yes, (r) => r.amount))}) and are counted; ${no.length} don't (${usd(noSum)}) and aren't.${no.length && cap > 0 && Math.abs(noSum - cap) <= cap * 0.03 ? ` Those come to nearly the same total as the ${usd(cap)} of leasing commissions and capital work, so they may be money put in to pay for it.` : ""}`),
+        table([{ label: "Date", get: (r) => fmtDate(r.date) }, { label: "Amount", num: 1, get: (r) => usd(r.amount), raw: (r) => r.amount }, { label: "Looks like", get: (r) => (r.recognized ? "Rent*" : "Not rent*") }, { label: "Why", get: (r) => { const s = r.suggested.reason || ""; return s.charAt(0).toUpperCase() + s.slice(1); } }], blank));
+    }
     if (!E && pv.src === "proforma") { sec.append(h("p", { class: "note" }, `The figures at the top use the pro forma: ${usd(pv.noi)} a year of net operating income, against ${usd(noiHere)} counted here.${k.rows.some((r) => r.category === "Property tax") ? "" : " Costs the lender pays from escrow, such as property tax, don't show in the bank account."}`)); }
     if (!E && k.open.n) sec.append(h("p", { class: "note" }, openText(k)));
     const last = k.rows.map((r) => r.date).sort().pop();
