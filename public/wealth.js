@@ -415,7 +415,7 @@
 
   // Today's model and the next 12 months, for the Properties tab's metrics (same numbers as the Overview).
   async function snapshot(force) { const ctx = await loadAll(force); const M = buildModel(ctx, { ...A(), includeDeals: false }); return { M, Y1: statement(M, 0, 12), ctx }; }
-  window.BSWealthModel = { buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
+  window.BSWealthModel = { estimateFor,  buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
 
   /* ======================= OVERVIEW ======================= */
   const entName = (M, id) => (id === "portfolio" ? "Portfolio" : id === "other" ? "Other" : (M.props.concat(M.plannedProps || []).find((p) => p.id === id) || {}).name || id);
@@ -507,15 +507,24 @@
       L.map((l) => ({ ...l, _class: l.cls })));
   }
 
-  function propertyCard(M, pv, Y1) {
+  // The building pages' figures with gaps filled (propx.js). The forecast and balance sheet stay on what's on file.
+  function estimateFor(M, pv, Y1) {
+    if (!window.BSPropX || !window.BSPropX.estimate) return null;
+    const debts = M.debts.filter((d) => d.secures === pv.id), balance = sum(debts, (d) => d.balance);
+    return window.BSPropX.estimate(pv.p, { ...pv, estDebt: { balance, rate: balance ? sum(debts, (d) => d.balance * (d.rate || 0)) / balance : 0 } }, Y1.cols[pv.id]);
+  }
+  function propertyCard(M, onFile, Y1) {
+    const E = estimateFor(M, onFile, Y1), S = E ? E.star : { rent: "", opex: "", noi: "", ds: "" }, any = S.noi || S.ds;
+    const pv = E ? { ...onFile, gross: E.gross, potential: E.gross, opex: E.opex, noi: E.noi } : onFile;
     const wrap = h("div");
     const debts = M.debts.filter((d) => d.secures === pv.id);
     const debt = sum(debts, (d) => d.balance);
     const c = Y1.cols[pv.id];
-    const ds = c.interest + c.principal; // next 12 months' debt service
-    const dsWhat = ds && !c.principal ? "interest only" : "debt service"; // no payment terms on file: principal isn't in it
+    const ds = E ? E.ds : c.interest + c.principal; // next 12 months' debt service
+    const dsWhat = E ? E.debtWhat : ds && !c.principal ? "interest only" : "debt service"; // no payment terms on file: principal isn't in it
     const b = pv.b;
-    wrap.append(section(`${pv.name}: value and returns`, pv.src === "proforma" ? `Net operating income from the pro forma (${usd(b.grossRent)} rent, ${b.vacancyPct || 0}% vacancy, ${usd(b.opexAnnual || 0)} expenses). Switches to actual once a year of rent is in the ledger.`
+    wrap.append(section(`${pv.name}: value and returns`, E ? `From ${pv.name}'s bank transactions, ${fmtDate(addMonths(today(), -12))} – ${fmtDate(today())}.${any ? " * means estimated: the bank doesn't show it or nobody has confirmed it. Each assumption is listed on the building's tab, under Last 12 months." : ""}${Math.abs(onFile.noi - E.noi) >= 1 ? ` The cash-flow forecast uses ${usd(onFile.noi)} of net operating income${onFile.src === "proforma" ? ", from the pro forma" : ""}.` : ""}`
+      : pv.src === "proforma" ? `Net operating income from the pro forma (${usd(b.grossRent)} rent, ${b.vacancyPct || 0}% vacancy, ${usd(b.opexAnnual || 0)} expenses). Switches to actual once a year of rent is in the ledger.`
       : pv.unconfirmed ? `Estimated from ${pv.name}'s bank transactions, ${fmtDate(addMonths(today(), -12))} – ${fmtDate(today())}, before anyone has confirmed the categories.`
       : `Net operating income from the ledger, ${fmtDate(addMonths(today(), -12))} – ${fmtDate(today())} (${pv.rentMonths} month${pv.rentMonths === 1 ? "" : "s"} of rent on file).`));
     if (!(pv.noi > 0) && !pv.value) {
@@ -525,25 +534,25 @@
     const V = pv.value, eq = V != null ? V - debt : null;
     wrap.append(kpis([
       { label: "Value", value: usd(V), sub: pv.valueBasis, lead: true },
-      { label: "Net operating income", value: usd(pv.noi), sub: pv.unconfirmed ? "estimate from the bank, before debt" : "a year, before debt" },
-      { label: "Cap rate", value: pct(V ? pv.noi / V : null, 2), sub: pv.cap ? `market rate ${b.capRate}%` : "on the value shown" },
+      { label: "Net operating income", value: usd(pv.noi) + S.noi, sub: E ? "a year, before debt" : pv.unconfirmed ? "estimate from the bank, before debt" : "a year, before debt" },
+      { label: "Cap rate", value: pct(V ? pv.noi / V : null, 2) + (V ? S.noi : ""), sub: pv.cap ? `market rate ${b.capRate}%` : "on the value shown" },
       { label: "Equity", value: usd(eq), sub: debt ? `${usd(debt)} debt, ${pct(V ? debt / V : null)} loan to value` : "no debt" },
-      { label: "Debt coverage (DSCR)", value: ds ? mult(pv.noi / ds) : "—", sub: ds ? `${usd(ds)} ${dsWhat}, next 12 months` : "no debt service" },
+      { label: "Debt coverage (DSCR)", value: ds ? mult(pv.noi / ds) + any : "—", sub: ds ? `${usd(ds)}${S.ds} ${dsWhat}, next 12 months` : "no debt service" },
     ]));
     const cf = pv.noi - ds;
     const metrics = [
-      ["Gross rent (potential)", usd(pv.potential), pv.src === "proforma" ? "pro forma" : pv.unconfirmed ? "bank deposits, last 12 months, not confirmed" : "actual, last 12 months"],
-      ["Effective gross income", usd(pv.gross), pv.src === "proforma" ? `after ${b.vacancyPct || 0}% vacancy` : "collected"],
-      ["Operating expenses", usd(pv.opex), pv.gross ? `${pct(pv.opex / pv.gross)} of income` : ""],
-      ["Net operating income", usd(pv.noi), ""],
-      ["Cap rate on purchase price", pct(b.purchasePrice ? pv.noi / b.purchasePrice : null, 2), b.purchasePrice ? `${usd(b.purchasePrice)}${b.purchaseDate ? `, ${fmtDate(b.purchaseDate)}` : ""}` : "add the purchase price"],
-      ["Cap rate on entered value", pct(b.currentValue ? pv.noi / b.currentValue : null, 2), b.currentValue ? usd(b.currentValue) : "no value entered"],
-      ["Gross rent multiplier", pv.potential && V ? (V / pv.potential).toFixed(1) + "×" : "—", "value ÷ gross rent"],
-      ["Debt service, next 12 months", usd(ds), (debts.map((d) => d.name).join(", ") || "none") + (ds && !c.principal ? "; interest only, add the loan's payment terms to include principal" : "")],
-      ["Debt yield", pct(debt ? pv.noi / debt : null, 2), "NOI ÷ loan balance; lenders look for 8–10%+"],
-      ["Cash flow after debt service", usd(cf), c.principal ? "NOI − principal and interest" : "NOI − interest"],
-      ["Cash-on-equity return", pct(eq > 0 ? cf / eq : null), "cash flow ÷ equity at today's value"],
-      ["Break-even occupancy", pct(pv.potential ? (pv.opex + ds) / pv.potential : null), "share of rent needed to cover expenses and debt"],
+      ["Gross rent (potential)", usd(pv.potential) + S.rent, E ? "last 12 months" : pv.src === "proforma" ? "pro forma" : pv.unconfirmed ? "bank deposits, last 12 months, not confirmed" : "actual, last 12 months"],
+      ["Effective gross income", usd(pv.gross) + S.rent, E ? "collected, with gaps filled" : pv.src === "proforma" ? `after ${b.vacancyPct || 0}% vacancy` : "collected"],
+      ["Operating expenses", usd(pv.opex) + S.opex, pv.gross ? `${pct(pv.opex / pv.gross)} of income` : ""],
+      ["Net operating income", usd(pv.noi) + S.noi, ""],
+      ["Cap rate on purchase price", pct(b.purchasePrice ? pv.noi / b.purchasePrice : null, 2) + (b.purchasePrice ? S.noi : ""), b.purchasePrice ? `${usd(b.purchasePrice)}${b.purchaseDate ? `, ${fmtDate(b.purchaseDate)}` : ""}` : "add the purchase price"],
+      ["Cap rate on entered value", pct(b.currentValue ? pv.noi / b.currentValue : null, 2) + (b.currentValue ? S.noi : ""), b.currentValue ? usd(b.currentValue) : "no value entered"],
+      ["Gross rent multiplier", pv.potential && V ? (V / pv.potential).toFixed(1) + "×" + S.rent : "—", "value ÷ gross rent"],
+      ["Debt service, next 12 months", usd(ds) + S.ds, (debts.map((d) => d.name).join(", ") || "none") + (!E && ds && !c.principal ? "; interest only, add the loan's payment terms to include principal" : "")],
+      ["Debt yield", pct(debt ? pv.noi / debt : null, 2) + (debt ? S.noi : ""), "NOI ÷ loan balance; lenders look for 8–10%+"],
+      ["Cash flow after debt service", usd(cf) + any, dsWhat === "debt service" ? "NOI − principal and interest" : "NOI − interest"],
+      ["Cash-on-equity return", pct(eq > 0 ? cf / eq : null) + (eq > 0 ? any : ""), "cash flow ÷ equity at today's value"],
+      ["Break-even occupancy", pct(pv.potential ? (pv.opex + ds) / pv.potential : null) + (pv.potential ? any : ""), "share of rent needed to cover expenses and debt"],
       ...(b.squareFeet ? [["Value per square foot", usd(V && V / b.squareFeet), `${Number(b.squareFeet).toLocaleString()} sq ft`]] : []),
       ...(b.units ? [["Value per unit", usd(V && V / b.units), `${b.units} units`]] : []),
       ["Depreciation", pv.depAnnual ? `${usd(pv.depAnnual)} / yr` : "—", pv.depAnnual ? `${pv.life}-year, basis ${usd(pv.depBasis)}${pv.landAssumed ? " (land assumed 20%)" : ""}` : "add the purchase price and date"],
