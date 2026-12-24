@@ -6,7 +6,7 @@ Blue Sky Investment Group — sign-in page and the 5100 Main Equity Strip report
 | Path | What it is |
 |---|---|
 | `/` | Sign-in page |
-| `/home` | Signed-in home: Overview (landing page), Performance, Income, Cash Flow, Tax Plan, AI Assistant, Canvass, Admin, and an **Other** menu in three groups: Workspace (Properties, Documents, Inputs, Valuation, Account Split, Transactions, Discussion Topics, Watch Items), Dashboards (Dashboard - Historical, Dashboard - Forward, Income - Plan vs Real) and Workbook (Statement Log, Assumptions, Forecast Model, Loan & Closing, Schwab Tracker, Matt's, Real #s) |
+| `/home` | Signed-in home: Overview (landing page), Performance, Income, Cash Flow, Planned Deals, Tax Plan, AI Assistant, Canvass, Admin, and an **Other** menu in three groups: Workspace (Properties, Documents, Inputs, Valuation, Account Split, Transactions, Discussion Topics, Watch Items), Dashboards (Dashboard - Historical, Dashboard - Forward, Income - Plan vs Real) and Workbook (Statement Log, Assumptions, Forecast Model, Loan & Closing, Schwab Tracker, Matt's, Real #s) |
 | `/upload` | Schwab exports, statement PDFs and the report workbook |
 | `/account` | Change password |
 | `/api/login`, `/api/logout`, `/api/me`, `/api/change-password` | Auth endpoints |
@@ -73,6 +73,12 @@ Old links `#gains` and `#tax` open the merged Performance and Income tabs.
 
 ## Tax lots
 `lib/lots.js`, returned in `/api/analytics` as `lots` and shown on the Tax Plan tab. Rebuilt from every Schwab transaction: Schwab's Realized Gain/Loss lots where the export covers the date, otherwise Schwab's Tax Lot Optimizer order (short-term losses, long-term losses, no gain, long-term gains, short-term gains; highest cost first). Checked against the latest holdings; Schwab's wash-sale basis adjustments are carried on the replacement lots. Sales after the last realized export count in the tax plan until Schwab's file covers them; possible wash sales check buys in every connected investment account.
+
+## Planned deals
+`public/deals.js` (tab, forecast math), `lib/deals.js` (cleaning, closing), `lib/handlers/deals.js` (`/api/deals`, store `data/deals.json`). A deal is a **refinance**, a **purchase** (rent roll, expenses, fix-up by year, value when done) or a **project** (cost, loan, per-kWh income). No figures are in this repo; everything is entered on the tab.
+- Planned deals never change today's balance sheet, net worth or the Overview's 12-month cash flow. The Overview shows a before-and-after table; the Cash Flow tab includes them when "Include planned deals" is ticked (assumption `includeDeals`), each from its own month. Loan proceeds, purchase price and fix-up money go to cash and net worth on their own line, not into after-tax cash flow.
+- A planned building is carried at price plus fix-up money spent, not at its hoped-for value.
+- **Mark closed** takes the final figures. A refinance hides the old loan row and puts the new loan on the building (Properties-tab mortgage), with an optional row for the cash. A purchase adds the building to the Properties tab and balance sheet; its fix-up plan keeps running in the forecast while its box is ticked.
 
 ## Properties, leases and metrics
 `public/props.js` + `public/propx.js`. Each property: profile (rentable/gross SF, use mix adding to 100%, equity invested), tagged bank accounts, tenants and a 12-month rent grid with missed-rent alerts, the To review list (post, split across categories or properties, transfer, ignore), leases, loans (Plaid liability detail where the lender reports it), property tax/insurance/basis/reserves, and metrics (occupancy, economic occupancy, rent/SF by use, NOI, opex ratio, WALT, concentration, DSCR, debt yield, LTV, cap rate, cash-on-cash, equity multiple).

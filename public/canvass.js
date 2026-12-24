@@ -98,6 +98,7 @@
           byEntity: Y1.cols, total: Y1.tot };
       } catch (e) { console.error("canvass portfolio", e); }
     }
+    if (window.BSDeals) { try { D.plannedDeals = await window.BSDeals.forCanvass(); } catch (e) { console.error("canvass deals", e); } }
     if (plan) { D.cashFlowAssumptions = plan.assumptions || {}; D.customCashFlows = (plan.items || []).map((i) => flat(i, ["id"])); }
     if (notes) {
       D.watchItems = (notes.watch || []).map((x) => ({ title: cut(x.title, 200), body: cut(x.body), status: x.status || null, source: x.source || null }));

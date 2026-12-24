@@ -1,5 +1,5 @@
 // One function serves the workspace endpoints (rewritten from /api/loans, /api/notes, /api/docs, /api/fedfunds, /api/properties, /api/ai,
-// /api/plan, /api/split, /api/inputs, /api/caprates, /api/plaid, /api/balance, /api/archive, /api/leases, /api/canvass) and the daily cron.
+// /api/plan, /api/split, /api/inputs, /api/caprates, /api/plaid, /api/balance, /api/archive, /api/leases, /api/canvass, /api/deals) and the daily cron.
 import loans from "../lib/handlers/loans.js";
 import notes from "../lib/handlers/notes.js";
 import docs from "../lib/handlers/docs.js";
@@ -15,6 +15,7 @@ import balance from "../lib/handlers/balance.js";
 import archive from "../lib/handlers/archive.js";
 import leases from "../lib/handlers/leases.js";
 import canvass from "../lib/handlers/canvass.js";
+import deals from "../lib/handlers/deals.js";
 import { getFedFunds } from "../lib/fedfunds.js";
 import { refreshVista } from "../lib/vistalink.js";
 
@@ -29,7 +30,7 @@ async function daily(req, res) {
   return res.status(200).json(out);
 }
 
-const routes = { loans, notes, docs, fedfunds, properties, ai, plan, split, inputs, caprates, plaid, balance, archive, leases, canvass, daily };
+const routes = { loans, notes, docs, fedfunds, properties, ai, plan, split, inputs, caprates, plaid, balance, archive, leases, canvass, deals, daily };
 
 export default async function handler(req, res) {
   const route = routes[req.query.r];
