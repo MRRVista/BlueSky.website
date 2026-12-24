@@ -319,12 +319,15 @@
       const inc = avg((r) => r.income), out = avg((r) => !r.income), gone = full.filter((m) => !have.includes(m));
       sec.append(h("p", { class: "note" }, h("strong", {}, "Estimated full year: "), `${usd(inc)} income, ${usd(out)} operating expenses, ${usd(inc - out)} net operating income. This is the average of the ${have.length} months with rent on file, times 12; ${gone.length} month${gone.length === 1 ? " has" : "s have"} none (${gone.map(ymLabel).join(", ")}). It isn't used in the figures at the top.`));
     }
-    if (pv.src === "proforma") { sec.append(h("p", { class: "note" }, `The figures at the top use the pro forma: ${usd(pv.noi)} a year of net operating income, against ${usd(noiHere)} counted here. Costs the lender pays from escrow, such as property tax, don't show in the bank account.`)); }
+    if (pv.src === "proforma") { sec.append(h("p", { class: "note" }, `The figures at the top use the pro forma: ${usd(pv.noi)} a year of net operating income, against ${usd(noiHere)} counted here.${k.rows.some((r) => r.category === "Property tax") ? "" : " Costs the lender pays from escrow, such as property tax, don't show in the bank account."}`)); }
     if (k.open.n) sec.append(h("p", { class: "note" }, openText(k)));
     const last = k.rows.map((r) => r.date).sort().pop();
     if (last && last < addMonths(today(), -2)) sec.append(h("p", { class: "ov-warn", style: "padding:0.6rem 1rem" }, `Nothing has come through since ${fmtDate(last)}. The building's banking may have moved: tick its current account under Bank accounts, below, or reconnect the bank on the Inputs tab.`));
     const L = k.leftOut;
-    if (L && (L.transferIn || L.transferOut || L.loan)) sec.append(h("p", { class: "note" }, `Left out: ${usd(L.transferIn)} transferred in, ${usd(L.transferOut)} transferred out, ${usd(L.loan)} of loan and card payments.`));
+    if (L && (L.transferIn || L.transferOut || L.loan)) sec.append(h("p", { class: "note" }, `Left out: ${usd(L.transferIn)} transferred in, ${usd(L.transferOut)} transferred out, ${usd(L.loan)} of loan payments${L.loanMonths ? ` in ${L.loanMonths} month${L.loanMonths === 1 ? "" : "s"}` : ""}${L.card ? ` and ${usd(L.card)} of card payments. Building costs charged to a card aren't in the figures above` : ""}.`));
+    if ((p.standouts || []).length) sec.append(h("h4", { class: "inc-head" }, "Months that stand out"), h("p", { class: "note" }, `Rent far above or below the usual month (${usd(p.standouts[0].usual)}). A high month can include back rent, a security deposit or money that isn't rent.`),
+      table([{ label: "Month", get: (r) => ymLabel(r.month), raw: (r) => r.month }, { label: "Rent", num: 1, get: (r) => usd(r.total), raw: (r) => r.total },
+        { label: "What the bank shows", get: (r) => (r.largest ? `Largest deposits: ${r.largest.map((x) => `${x.name} ${usd(x.amount)} (${fmtDate(x.date)})`).join(", ")}` : r.missing.length ? `No deposit from ${r.missing.join(", ")}` : "The usual payers paid less") }], p.standouts));
     return sec;
   }
 
@@ -597,7 +600,7 @@
       const debts = M.debts.filter((x) => x.secures === pid);
       const debt = sum(debts, (x) => x.balance);
       const c = Y1.cols[pid] || { interest: 0, principal: 0 };
-      const ds = c.interest + c.principal;
+      const ds = c.interest + c.principal, dsWhat = ds && !c.principal ? "interest only" : "debt service"; // without payment terms, principal isn't in it
       const V = pv.value;
       const equityNow = V != null ? V - debt : null;
       const eqIn = pr.equityInvested || null;
@@ -622,7 +625,7 @@
           { label: "Value", value: usd(V), sub: pv.valueBasis, lead: true },
           { label: "Net operating income", value: usd(noi), sub: pv.src === "proforma" ? "pro forma" : "last 12 months" },
           { label: "Occupancy", value: rentable && leasedSf ? pct(leasedSf / rentable) : "—", sub: rentable ? `${num(leasedSf)} of ${num(rentable)} SF leased` : "add rentable SF and leases" },
-          { label: "DSCR", value: ds ? `${(noi / ds).toFixed(2)}×` : "—", sub: ds ? `${usd(ds)} debt service, next 12 months` : "no debt" },
+          { label: "DSCR", value: ds ? `${(noi / ds).toFixed(2)}×` : "—", sub: ds ? `${usd(ds)} ${dsWhat}, next 12 months` : "no debt" },
           { label: "WALT", value: walt != null ? `${walt.toFixed(1)} yrs` : "—", sub: "rent-weighted lease term left" },
         ]),
         h("h4", { class: "inc-head" }, "Performance"),
@@ -642,7 +645,7 @@
         mtable([
           ["Loan balance", usd(debt), debts.map((x) => x.name).join(", ") || "none linked"],
           ["Loan to value", V && debt ? pct(debt / V) : "—", ""],
-          ["DSCR", ds ? `${(noi / ds).toFixed(2)}×` : "—", "NOI ÷ principal and interest; lenders usually want 1.25×+"],
+          ["DSCR", ds ? `${(noi / ds).toFixed(2)}×` : "—", `NOI ÷ ${dsWhat}; lenders usually want 1.25×+`],
           ["Debt yield", debt ? pct(noi / debt, 2) : "—", "NOI ÷ loan balance; lenders look for 8–10%+"],
           ["Rate type", debts.length ? (floating ? "Floating" : "Fixed") : "—", debts.map((x) => `${x.rate != null ? x.rate.toFixed(2) : "?"}%`).join(", ")],
           ["Maturity / reset", maturity ? fmtDate(maturity) : pr.rateResetDate ? fmtDate(pr.rateResetDate) : "—", maturity ? `${Math.round(yearsBetween(d, maturity) * 10) / 10} years away` : ""],
@@ -651,7 +654,7 @@
         h("h4", { class: "inc-head" }, "Returns"),
         mtable([
           ["Cap rate on value", V ? pct(noi / V, 2) : "—", pv.cap ? `market rate ${(pv.cap * 100).toFixed(2)}%` : ""],
-          ["Cash flow after debt service", usd(cfAfter), "NOI − principal and interest, next 12 months"],
+          ["Cash flow after debt service", usd(cfAfter), `NOI − ${dsWhat}, next 12 months`],
           ["Cash-on-cash return", eqIn ? pct(cfAfter / eqIn) : equityNow > 0 ? pct(cfAfter / equityNow) : "—", eqIn ? "on equity invested" : "on today's equity (enter equity invested above for cash put in)"],
           ["Equity multiple", eqIn && equityNow != null ? `${((equityNow + (dist || 0)) / eqIn).toFixed(2)}×` : "—", eqIn ? `(today's equity ${usd(equityNow)} + cash out since purchase ${usd(dist)}) ÷ ${usd(eqIn)} put in` : "enter equity invested above"],
           ["Purchase price", usd((p.building || {}).purchasePrice), (p.building || {}).purchaseDate ? fmtDate(p.building.purchaseDate) : "add it in Building details"],
