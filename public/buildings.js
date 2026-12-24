@@ -11,6 +11,7 @@
   const section = (title, note) => h("div", { class: "dash-sec" }, h("h3", {}, title), note ? h("p", { class: "note" }, note) : null);
   const fmtDate = (iso) => { if (!iso) return ""; const [y, m, d] = String(iso).slice(0, 10).split("-"); return `${+m}/${+d}/${y}`; };
   const getJson = (u) => fetch(u, { credentials: "same-origin" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  document.head.append(Object.assign(document.createElement("style"), { textContent: ".bd-full > .sheet { padding: 0; margin: 0; border: 0; box-shadow: none; background: none; max-width: none; }" }));
   const TABS = [
     { slug: "chestnut", name: "Chestnut", re: /chestnut/i, words: /chestnut|hinsdale medical/i },
     { slug: "main", name: "Main", re: /\bmain\b/i, words: /5100 main|main st/i },
@@ -38,6 +39,7 @@
       const b = id ? ctx.props.properties[id].building || {} : {};
       const s = page(h("p", { class: "lede" }, id ? [ctx.props.properties[id].name, b.address ? `, ${b.address}` : "", ". Everything on file for this building."] : "Not owned yet. Everything here is a plan and isn't counted in today's net worth."));
       root.replaceChildren(s);
+      if (pv && !pv.gross && !pv.opex) s.append(h("ul", { class: "ov-warn" }, h("li", {}, "No rent or expenses are on file for this building, so its income, coverage and returns show as zero. Enter them (or pro forma figures) under Building, below.")));
       if (pv) s.append(window.BSWealthModel.propertyCard(M, pv, Y1));
       const key = id && `sys:prop:${id}`;
       const plan = window.BSDeals.embed({ root, M, T, after, full: !id, pick: (d) => (id ? d.assetKey === key : d.kind === "purchase" && t.re.test(d.name)) });
@@ -49,7 +51,7 @@
       if (watch.length) s.append(section("Watch items"), h("ul", { class: "jason" }, watch.map((x) => h("li", {}, h("strong", {}, x.title), x.body ? ` ${x.body}` : ""))));
       const files = ((docs && docs.docs) || []).filter((d) => t.words.test(`${d.label} ${d.filename} ${d.notes || ""}`));
       s.append(section("Documents", "Files in Documents that name this building."), files.length ? h("ul", { class: "jason" }, files.map((d) => h("li", {}, h("a", { href: `/api/docs?dl=${encodeURIComponent(d.id)}`, class: "dark-link", target: "_blank", rel: "noopener" }, d.label), ` ${d.category}${d.docDate ? `, ${fmtDate(d.docDate)}` : ""}`))) : h("p", { class: "note" }, "None yet. ", h("a", { href: "#documents", class: "dark-link" }, "Add one"), "."));
-      if (id) { const box = h("div"); s.append(section("Tenants, leases, loans and ledger"), box); window.BSProps.drawOne(box, id, after); }
+      if (id) { const box = h("div", { class: "bd-full" }); s.append(section("Tenants, leases, loans and ledger"), box); window.BSProps.drawOne(box, id, after); }
       if (keep) window.scrollTo({ top: y });
     } catch (e) { if (e.message !== "signed out" && mine === seq) { console.error(e); root.replaceChildren(page(h("p", { class: "lede" }, e.message))); } }
   }
