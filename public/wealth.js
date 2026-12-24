@@ -105,7 +105,8 @@
     if (cache && !force) return cache;
     const [loans, plan] = await Promise.all([api("/api/loans").catch(() => null), api("/api/plan").catch(() => ({ version: 0, assumptions: {}, items: [] })), window.BSProps ? window.BSProps.load(force).catch(() => null) : null,
       window.BSBalance ? window.BSBalance.load(force).catch(() => null) : null,
-      window.BSDeals ? window.BSDeals.load(force).catch(() => null) : null]);
+      window.BSDeals ? window.BSDeals.load(force).catch(() => null) : null,
+      window.BSInputs ? window.BSInputs.load().catch(() => null) : null]); // accounts outside …965 and the tax rates
     saved = plan;
     cache = { loans, props: window.BSProps && window.BSProps.data, analytics: window.BSAnalytics || null, balance: window.BSBalance && window.BSBalance.data };
     return cache;
@@ -194,7 +195,7 @@
       const t = today(), rest = s.rows.filter((r) => r.date > t);
       const bal = B.balanceOn(p.mortgage, t);
       if (!(bal > 0)) return;
-      out.push({ id: `pm-${id}`, name: `${p.name} mortgage`, lender: p.mortgage.lender, kind: "amortizing", floating: false, rate: p.mortgage.rate, baseRate: p.mortgage.rate, secures: id, guessed: false, balance: bal, source: "Properties tab",
+      out.push({ id: `pm-${id}`, name: `${p.name} mortgage`, lender: p.mortgage.lender, kind: "amortizing", floating: false, rate: p.mortgage.rate, baseRate: p.mortgage.rate, secures: id, guessed: false, balance: bal, source: "building's page",
         payment: s.payment, next: rest.length ? rest[0].date : null, left: rest.length, balloon: rest.length ? rest[rest.length - 1].balloon : 0, maturity: rest.length ? rest[rest.length - 1].date : null, escrow: 0 });
     });
     // Margin implied by the positions export when no margin loan is set up on the Admin tab.
@@ -266,7 +267,7 @@
 
     // properties
     const props = D ? (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status === "active").map((id) => propertyView(id, D)) : [];
-    const soon = D ? (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status !== "active").map((id) => D.properties[id].name) : [];
+    const soon = D ? (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status === "coming-soon").map((id) => D.properties[id].name) : []; // archived buildings were removed on purpose
 
     // debts (the balance sheet drops removed loans, applies Plaid balances and adds liabilities entered on the Overview)
     const debts = window.BSBalance && ctx.balance ? window.BSBalance.adjustDebts(debtList(L, D, an, asm)) : debtList(L, D, an, asm);
@@ -438,7 +439,7 @@
     const assets = [];
     if (pos) assets.push({ id: "portfolio", name: "Schwab account …965", value: mv0, basis: `${pos.holdings.length} holdings, ${fmtDate(pos.asOf)} positions` });
     if (pos && pos.cash > 0) assets.push({ id: "portfolio-cash", name: "Schwab cash", value: pos.cash, basis: fmtDate(pos.asOf), group: "portfolio" });
-    props.forEach((pv) => assets.push({ id: pv.id, name: pv.name, value: pv.value || 0, basis: pv.value ? pv.valueBasis : "no value yet: add a cap rate or value on the Properties tab", missing: !pv.value }));
+    props.forEach((pv) => assets.push({ id: pv.id, name: pv.name, value: pv.value || 0, basis: pv.value ? pv.valueBasis : "no value yet: add a cap rate or value on the building's tab", missing: !pv.value }));
     if (asm.startCash) assets.push({ id: "cash", name: "Other cash", value: asm.startCash, basis: "Cash Flow assumptions" });
     // Accounts outside …965 (IRA and others) from the Inputs page.
     const extra = window.BSInputs && window.BSInputs.accountsForOverview ? window.BSInputs.accountsForOverview() : [];
@@ -478,9 +479,14 @@
     return { ids, cols, tot, months: rs.length };
   }
 
-  // Today's model and the next 12 months, for the Properties tab's metrics (same numbers as the Overview).
+  // Today's model and the next 12 months, for the building pages (same numbers as the Overview).
   async function snapshot(force) { const ctx = await loadAll(force); const M = buildModel(ctx, { ...A(), includeDeals: false }); return { M, Y1: statement(M, 0, 12), ctx }; }
-  window.BSWealthModel = { estimateFor,  buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
+  // A year of each owned building as its own tab shows it (Tax Plan and Valuation). Rent is 0 when the tab itself uses the pro forma.
+  async function yearFigures() {
+    const { M, Y1 } = await snapshot();
+    return Object.fromEntries(M.props.map((pv) => { const f = cardFigures(M, pv, Y1), n = (v) => Math.round(v || 0); return [pv.id, { rent: f.E || pv.src === "actual" ? n(f.pv2.gross) : 0, opex: n(f.pv2.opex), interest: n(f.c.interest), debt: n(f.debt), value: n(f.V) }]; }));
+  }
+  window.BSWealthModel = { estimateFor, yearFigures, buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
 
   /* ======================= OVERVIEW ======================= */
   const entName = (M, id) => (id === "portfolio" ? "Portfolio" : id === "other" ? "Other" : (M.props.concat(M.plannedProps || []).find((p) => p.id === id) || {}).name || id);
@@ -512,7 +518,7 @@
     if (warn.length) s.append(h("ul", { class: "ov-warn" }, warn.map((w) => h("li", {}, w))));
 
     // Balance sheet
-    s.append(section("Balance sheet", "Today's values. Assets on top, liabilities below. Drag rows (or use the arrows) to reorder; link each liability to the asset it's against. Real estate is valued from net operating income and the cap rate on the Properties tab, or the value entered there."));
+    s.append(section("Balance sheet", "Today's values. Assets on top, liabilities below. Drag rows (or use the arrows) to reorder; link each liability to the asset it's against. Real estate is valued from net operating income and the cap rate on the building's own tab, or the value entered there."));
     if (BS) s.append(BS.el);
     const rows = BS ? T.assets.map((a) => ({ name: a.name, equity: a.equity, debt: a.debt })) : [];
     if (rows.length) {
@@ -533,23 +539,34 @@
     if (starred(M)) s.append(h("p", { class: "note" }, "* Rests on an estimate. Each one is listed at the bottom of the Cash Flow tab."));
     s.append(h("p", { class: "note" }, h("a", { href: "#cashflow", class: "dark-link" }, "Open the Cash Flow tab"), " to change the assumptions and see every year of the forecast."));
 
-    // Properties
-    M.props.forEach((pv) => s.append(propertyCard(M, pv, Y1)));
-    if (M.soon.length) s.append(section(M.soon.join(", "), "Not switched on yet. Switch it on from the Properties tab to enter its building, rent, expenses and mortgage; it then joins this page and the forecast."));
+    // Properties: one line each. The full figures are on each building's own tab.
+    if (M.props.length) {
+      s.append(section("Properties", "One line per building. Open a building for how its figures were worked out, its tenants, leases and ledger."));
+      const lines = M.props.map((pv) => ({ pv, ...cardFigures(M, pv, Y1) }));
+      s.append(table([
+        { label: "Building", get: (r) => h("a", { href: window.BSProps.href(r.pv.id), class: "dark-link", onclick: () => { window.BSProps.current = r.pv.id; } }, r.pv.name) },
+        { label: "Value", num: 1, get: (r) => usd(r.V) },
+        { label: "Net operating income", num: 1, get: (r) => usd(r.pv2.noi) + r.S.noi, raw: (r) => r.pv2.noi },
+        { label: "Cap rate", num: 1, get: (r) => (r.V ? pct(r.pv2.noi / r.V, 2) + r.S.noi : "—") },
+        { label: "Debt", num: 1, get: (r) => (r.debt ? usd(r.debt) : "—") },
+        { label: "Loan to value", num: 1, get: (r) => (r.V && r.debt ? pct(r.debt / r.V) : "—") },
+        { label: "Debt coverage", num: 1, get: (r) => (r.ds ? mult(r.pv2.noi / r.ds) + r.any : "—") },
+        { label: "Cash flow after debt", num: 1, get: (r) => usd(r.pv2.noi - r.ds) + r.any, raw: (r) => r.pv2.noi - r.ds },
+      ], lines));
+      if (lines.some((r) => r.any)) s.append(h("p", { class: "note" }, "* Rests on an estimate. Each one is listed on the building's own tab, under Last 12 months."));
+    }
 
     // Debt
-    s.append(section("Debt", "Every open loan and the asset it's linked to. Payments are principal and interest; escrow is left out because taxes and insurance are counted as property expenses."));
+    s.append(section("Loan payments", "What each open loan costs a month and when it comes due. Payments are principal and interest; escrow is left out because taxes and insurance are counted as property expenses."));
     s.append(table([
       { label: "Loan", get: (r) => (r.total ? h("strong", {}, "Total") : h("span", {}, h("strong", {}, r.name), r.lender ? h("span", { class: "muted" }, ` ${r.lender}`) : null)) },
-      { label: "Linked to", get: (r) => (r.total ? "" : r.linkedRow && BS ? ((BS.totals.assets.find((a) => a.key === r.linkedRow) || {}).name || "—") : r.secures === "other" ? "Not linked" : securedName(M, r.secures)) },
       { label: "Balance", num: 1, get: (r) => usd(r.balance) },
       { label: "Rate", num: 1, get: (r) => (r.total ? pct(r.rate / 100, 2) : `${pct(r.rate / 100, 2)}${r.floating ? " float" : ""}`) },
       { label: "Payment / month", num: 1, get: (r) => (r.payment ? usd(r.payment) : r.estPayment ? usd(r.estPayment) + "*" : r.total ? "" : usd((r.balance * r.rate) / 1200 * (r.dayBasis === 360 ? 365 / 360 : 1)) + " int.") },
       { label: "Maturity", num: 1, get: (r) => (r.maturity ? fmtDate(r.maturity) : "—") },
       { label: "Balloon", num: 1, get: (r) => (r.balloon ? usd(r.balloon) : "—") },
-      { label: "From", get: (r) => h("span", { class: "muted small" }, r.source || "") },
     ], M.debts.concat(M.debts.length ? [{ total: true, _class: "sum", balance: M.totalDebt, rate: M.totalDebt ? sum(M.debts, (d) => d.balance * d.rate) / M.totalDebt : 0 }] : [])));
-    if (!M.debts.length) s.append(h("p", { class: "note" }, "No open loans are on the Admin tab."));
+    if (!M.debts.length) s.append(h("p", { class: "note" }, "No open loans are on file. Add one under Liabilities, above, or on the Admin tab."));
     s.append(h("p", { class: "note" }, `Values as of ${fmtDate(today())}. Portfolio from the ${M.pos ? fmtDate(M.pos.asOf) : "latest"} positions export; refresh it on the Upload page. Estimates for planning, not tax advice.`));
     root.replaceChildren(s);
   }
@@ -582,22 +599,23 @@
     // An assumed payoff is worked out inside the estimate, so it isn't passed in as if it were on file.
     return window.BSPropX.estimate(pv.p, { ...pv, estDebt: dr }, debts.some((d) => d.estPayment) ? { interest: (dr.balance * dr.rate) / 100, principal: 0 } : c);
   }
+  // One building's headline figures, for its own page and its line on the Overview.
+  function cardFigures(M, onFile, Y1) {
+    const E = estimateFor(M, onFile, Y1), S = E ? E.star : { rent: "", opex: "", noi: "", ds: "" };
+    const debts = M.debts.filter((d) => d.secures === onFile.id), c = Y1.cols[onFile.id];
+    return { E, S, any: S.noi || S.ds, pv2: E ? { ...onFile, gross: E.gross, potential: E.gross, opex: E.opex, noi: E.noi } : onFile, V: onFile.value,
+      debts, debt: sum(debts, (d) => d.balance), c, ds: E ? E.ds : c.interest + c.principal }; // ds: next 12 months' debt service
+  }
   function propertyCard(M, onFile, Y1) {
-    const E = estimateFor(M, onFile, Y1), S = E ? E.star : { rent: "", opex: "", noi: "", ds: "" }, any = S.noi || S.ds;
-    const pv = E ? { ...onFile, gross: E.gross, potential: E.gross, opex: E.opex, noi: E.noi } : onFile;
-    const wrap = h("div");
-    const debts = M.debts.filter((d) => d.secures === pv.id);
-    const debt = sum(debts, (d) => d.balance);
-    const c = Y1.cols[pv.id];
-    const ds = E ? E.ds : c.interest + c.principal; // next 12 months' debt service
+    const { E, S, any, pv2: pv, debts, debt, c, ds } = cardFigures(M, onFile, Y1), wrap = h("div");
     const dsWhat = E ? E.debtWhat : ds && !c.principal ? "interest only" : "debt service"; // no payment terms on file: principal isn't in it
     const b = pv.b;
-    wrap.append(section(`${pv.name}: value and returns`, E ? `From ${pv.name}'s bank transactions, ${fmtDate(addMonths(today(), -12))} – ${fmtDate(today())}.${any ? " * means estimated: the bank doesn't show it or nobody has confirmed it. Each assumption is listed on the building's tab, under Last 12 months." : ""} The cash-flow forecast uses the same figures.`
+    wrap.append(section(`${pv.name}: value and returns`, E ? `From ${pv.name}'s bank transactions, ${fmtDate(addMonths(today(), -12))} – ${fmtDate(today())}.${any ? " * means estimated: the bank doesn't show it or nobody has confirmed it. Each assumption is listed under Last 12 months, below." : ""} The cash-flow forecast uses the same figures.`
       : pv.src === "proforma" ? `Net operating income from the pro forma (${usd(b.grossRent)} rent, ${b.vacancyPct || 0}% vacancy, ${usd(b.opexAnnual || 0)} expenses). Switches to actual once a year of rent is in the ledger.`
       : pv.unconfirmed ? `Estimated from ${pv.name}'s bank transactions, ${fmtDate(addMonths(today(), -12))} – ${fmtDate(today())}, before anyone has confirmed the categories.`
       : `Net operating income from the ledger, ${fmtDate(addMonths(today(), -12))} – ${fmtDate(today())} (${pv.rentMonths} month${pv.rentMonths === 1 ? "" : "s"} of rent on file).`));
     if (!(pv.noi > 0) && !pv.value) {
-      wrap.append(h("p", { class: "note" }, `Add rent and expenses (or pro forma figures) and a market cap rate on the Properties tab to value ${pv.name}.`));
+      wrap.append(h("p", { class: "note" }, `Add rent and expenses (or pro forma figures) and a market cap rate under Building, below, to value ${pv.name}.`));
       return wrap;
     }
     const V = pv.value, eq = V != null ? V - debt : null;
@@ -610,8 +628,8 @@
     ]));
     const cf = pv.noi - ds;
     const metrics = [
-      ["Gross rent (potential)", usd(pv.potential) + S.rent, E ? "last 12 months" : pv.src === "proforma" ? "pro forma" : pv.unconfirmed ? "bank deposits, last 12 months, not confirmed" : "actual, last 12 months"],
-      ["Effective gross income", usd(pv.gross) + S.rent, E ? "collected, with gaps filled" : pv.src === "proforma" ? `after ${b.vacancyPct || 0}% vacancy` : "collected"],
+      ...(pv.potential === pv.gross ? [] : [["Gross rent (potential)", usd(pv.potential) + S.rent, "pro forma"]]),
+      ["Effective gross income", usd(pv.gross) + S.rent, E ? "collected, with gaps filled" : pv.src === "proforma" ? `after ${b.vacancyPct || 0}% vacancy` : pv.unconfirmed ? "bank deposits, last 12 months, not confirmed" : "collected, last 12 months"],
       ["Operating expenses", usd(pv.opex) + S.opex, pv.gross ? `${pct(pv.opex / pv.gross)} of income` : ""],
       ["Net operating income", usd(pv.noi) + S.noi, ""],
       ["Cap rate on purchase price", pct(b.purchasePrice ? pv.noi / b.purchasePrice : null, 2) + (b.purchasePrice ? S.noi : ""), b.purchasePrice ? `${usd(b.purchasePrice)}${b.purchaseDate ? `, ${fmtDate(b.purchaseDate)}` : ""}` : "add the purchase price"],
@@ -672,7 +690,7 @@
     }
     const gaps = [];
     if (!M.inc0) gaps.push("No investment income is counted: the balance sheet has no brokerage account with a value.");
-    M.flow.filter((p) => !p.gross && !p.opex && !(M.deals && M.deals.schedule[p.id])).forEach((p) => gaps.push(`${p.name} has no rent or expenses on file, so it adds nothing to income or costs. Add them on the Properties tab.`));
+    M.flow.filter((p) => !p.gross && !p.opex && !(M.deals && M.deals.schedule[p.id])).forEach((p) => gaps.push(`${p.name} has no rent or expenses on file, so it adds nothing to income or costs. Add them on the building's tab.`));
     M.debts.filter((d) => !(d.rate > 0) && d.balance > 0).forEach((d) => gaps.push(`${d.name} (${usd(d.balance)}) has no interest rate, so its payments aren't counted. Enter the rate on the Overview's balance sheet.`));
     if (window.BSDeals && window.BSDeals.data && !(window.BSDeals.data.deals || []).length) gaps.push(h("span", {}, "No planned deals are entered yet, so no refinance or purchase is counted. Import or add them on the ", h("a", { href: "#deals", class: "dark-link" }, "Planned Deals"), " tab."));
     if (gaps.length) s.append(h("ul", { class: "ov-warn" }, h("li", {}, h("strong", {}, "Not in the total yet")), gaps.map((g) => h("li", {}, g))));
@@ -798,7 +816,7 @@
       ...(M.income.sheltered.length ? [h("li", {}, `Not counted as cash: about ${usd(sum(M.income.sheltered, (p) => p.amount))}${M.income.sheltered.some((p) => p.est) ? "*" : ""} a year earned inside ${M.income.sheltered.map((p) => p.name).join(", ")}, because it stays in the account.`)] : []),
       h("li", {}, `Portfolio: ${usd(M.inc0)} a year of distributions in all, growing ${asm.incomeGrowth}% a year. Holdings aren't traded; distributions are taken as cash${asm.marginMode === "paydown" ? " and any surplus repays margin" : ""}.`),
       ...M.debts.filter((d) => d.estPayment).map((d) => h("li", {}, `${d.name}: ${usd(d.estPayment)}* a month of principal and interest, assuming it pays off over ${d.estYears} years. Enter the real terms on the building's tab.`)),
-      ...M.flow.filter((p) => !(M.deals && M.deals.schedule[p.id])).map((p) => h("li", {}, p.gross || p.opex ? `${p.name}: ${usd(p.gross)}${p.est ? p.est.star.rent : ""} rent and ${usd(p.opex)}${p.est ? p.est.star.opex : ""} expenses a year (${p.est ? "last 12 months from the bank, with gaps estimated; each assumption is on the building's tab" : p.src === "proforma" ? "pro forma" : p.unconfirmed ? "estimated from bank transactions, not confirmed" : "actual, last 12 months"}), stepping up ${asm.rentGrowth}% and ${asm.expenseGrowth}% each year.` : `${p.name}: no rent or expenses yet. Add them, or pro forma figures, on the Properties tab.`)),
+      ...M.flow.filter((p) => !(M.deals && M.deals.schedule[p.id])).map((p) => h("li", {}, p.gross || p.opex ? `${p.name}: ${usd(p.gross)}${p.est ? p.est.star.rent : ""} rent and ${usd(p.opex)}${p.est ? p.est.star.opex : ""} expenses a year (${p.est ? "last 12 months from the bank, with gaps estimated; each assumption is on the building's tab" : p.src === "proforma" ? "pro forma" : p.unconfirmed ? "estimated from bank transactions, not confirmed" : "actual, last 12 months"}), stepping up ${asm.rentGrowth}% and ${asm.expenseGrowth}% each year.` : `${p.name}: no rent or expenses yet. Add them, or pro forma figures, on the building's tab.`)),
       ...(M.deals ? M.deals.notes.map((t) => h("li", {}, t)).concat(M.deals.deals.filter((d) => d.status !== "closed").map((d) => h("li", {}, `Planned: ${d.name}, from ${fmtDate(d.closeDate)}. Its loan proceeds, price and fix-up money are in the cash, Schwab and net worth figures, not in after-tax cash flow.`))) : []),
       ...(M.moved ? [h("li", {}, `Left after the planned deals: ${usd(M.moved.toSchwab)} moves into Schwab in ${ymLabel(M.moved.ym)}. It's assumed to earn ${M.leftYield.toFixed(2)}%* a year. Fix-up costs are assumed to be paid from it first*, then from rent and other cash${M.usedUp ? `; it runs out in ${ymLabel(M.usedUp.ym)}` : ""}. Change this under Assumptions, or on the purchase's card on Planned Deals.`)] : []),
       h("li", {}, `Loans: ${M.debts.length} open. Amortizing loans follow their schedules${asm.refiBalloons ? "; balloons are assumed refinanced on the same terms" : "; balloons are paid in full when due"}. Floating rates ${asm.fedShift ? `move ${asm.fedShift > 0 ? "+" : ""}${asm.fedShift}% from` : "stay at"} today's Fed Funds level.`),
@@ -842,7 +860,7 @@
         pick("taxTiming", "Tax timing", [["monthly", "Set aside each month"], ["quarterly", "Quarterly estimates"]]),
         pick("dealCashTo", "Cash left after planned deals", [["schwab", "Goes into Schwab"], ["cash", "Keep as cash"]], "Once the purchase closes"),
         numIn("startCash", "Other cash on hand today $", "1000")),
-      h("p", { class: "note" }, "Tax rates come from the Income tab's tax assumptions. Property rent, expenses, cap rates and depreciation inputs are on the Properties tab; loans on the Admin tab."));
+      h("p", { class: "note" }, "Tax rates come from the Income tab's tax assumptions. Rent, expenses, cap rates and depreciation inputs are on each building's own tab; loans on the Admin tab."));
     const msg = h("span", { class: "note inline", role: "status" });
     const saveBtn = h("button", { type: "button", class: "btn-small", disabled: !dirty }, "Save as default for both of you");
     saveBtn.addEventListener("click", async () => {

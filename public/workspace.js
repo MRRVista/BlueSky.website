@@ -315,12 +315,12 @@
   /* ======================= ADMIN: LOANS & RATES ======================= */
   const KINDS = [["amortizing", "Amortizing loan (mortgage)"], ["margin", "Margin loan"], ["interest-only", "Interest-only loan"], ["line", "Line of credit"]];
   const kindLabel = (k) => (KINDS.find((x) => x[0] === k) || [k, k])[1];
-  const securesOptions = () => {
+  const securesOptions = (now) => {
     const D = window.BSProps && window.BSProps.data;
-    const props = D ? (D.order || Object.keys(D.properties)).map((id) => [id, D.properties[id].name]) : [["5100-main", "5100 Main"], ["333-chestnut", "333 Chestnut"]];
+    const props = D ? (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status !== "archived" || id === now).map((id) => [id, D.properties[id].name]) : [];
     return [["", "Not set"], ["portfolio", "Schwab portfolio (margin)"], ...props, ["other", "Other / unsecured"]];
   };
-  const securesLabel = (v) => (securesOptions().find((x) => x[0] === v) || [v, ""])[1];
+  const securesLabel = (v) => (securesOptions(v).find((x) => x[0] === v) || [v, ""])[1];
 
   async function renderAdmin(root) {
     loading(root, "Admin");
@@ -458,7 +458,7 @@
         openedDate: h("input", { type: "date", value: l.openedDate || "" }), escrowMonthly: h("input", { type: "number", step: "0.01", value: l.escrowMonthly ?? "" }),
         paymentOverride: h("input", { type: "number", step: "0.01", value: l.paymentOverride ?? "", placeholder: "Calculated if blank" }),
         autoBalance: h("input", { type: "checkbox" }), notes: h("textarea", { rows: 3 }),
-        secures: select(securesOptions(), l.secures || (l.kind === "margin" ? "portfolio" : "")),
+        secures: select(securesOptions(l.secures), l.secures || (l.kind === "margin" ? "portfolio" : "")),
       };
       I.autoBalance.checked = !!l.autoBalance; I.notes.value = l.notes || "";
       const startBal = h("input", { type: "number", step: "0.01" }), startAsOf = h("input", { type: "date", value: today() });

@@ -23,6 +23,13 @@
 .na-ok { padding: 0.6rem 1rem; color: #2e6b45; font-size: 0.9rem; }
 ` }));
 
+  // Counted by kind; the Tax Plan lists each fund.
+  function lotsText(checks) {
+    const shares = new Set(checks.filter((c) => c.kind !== "cost").map((c) => c.symbol)), cost = new Set(checks.filter((c) => c.kind === "cost" && !shares.has(c.symbol)).map((c) => c.symbol));
+    const f = (n) => `${n} fund${n === 1 ? "" : "s"}`;
+    return `Tax lots don't match the account's holdings: ${[shares.size ? `share count on ${f(shares.size)}` : null, cost.size ? `cost only on ${f(cost.size)}` : null].filter(Boolean).join(", ")}. See the Tax Plan.`;
+  }
+
   function items(M, ctx) {
     const out = [];
     const d = today();
@@ -59,7 +66,7 @@
     }
     // tax lots
     const L = ctx.analytics && ctx.analytics.lots;
-    if (L && L.checks && L.checks.length) out.push({ level: "warn", text: `Tax lots: ${L.checks.length} item${L.checks.length === 1 ? "" : "s"} disagree with Schwab's holdings (${[...new Set(L.checks.map((c) => c.symbol))].join(", ")}).`, go: () => { location.hash = "#taxplan"; } });
+    if (L && L.checks && L.checks.length) out.push({ level: "warn", text: lotsText(L.checks), go: () => { location.hash = "#taxplan"; } });
     if (L && L.afterFile) { const w = L.afterFile.filter((c) => c.wash).length; if (w) out.push({ level: "warn", text: `Possible wash sale${w === 1 ? "" : "s"} on ${w} recent sale${w === 1 ? "" : "s"} (a buy of the same fund within 30 days).`, go: () => { location.hash = "#taxplan"; } }); }
     // loans
     for (const db of M.debts || []) if (db.maturity && db.maturity >= d && db.maturity <= addDays(d, 365)) out.push({ level: "warn", date: db.maturity, text: `${db.name} matures ${fmtDate(db.maturity)}${db.balloon ? ` (balloon about $${Math.round(db.balloon).toLocaleString()})` : ""}.` });

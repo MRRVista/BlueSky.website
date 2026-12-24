@@ -224,25 +224,32 @@
   }
 
   /* ======================= UI ======================= */
-  let curProp = (() => { try { return sessionStorage.getItem("bs-prop") || "5100-main"; } catch { return "5100-main"; } })();
+  let curProp = (() => { try { return sessionStorage.getItem("bs-prop") || ""; } catch { return ""; } })();
   let filter = { cat: "", year: "" };
 
+  const visibleIds = () => (data.order || Object.keys(data.properties)).filter((id) => data.properties[id] && data.properties[id].status !== "archived");
+  const ownTab = (id) => (window.BSBuildings && data ? window.BSBuildings.slugFor(id, data) : null);
   function propChips(onPick, { compact } = {}) {
-    const ids = (data.order || Object.keys(data.properties)).filter((id) => data.properties[id] && data.properties[id].status !== "archived");
+    const ids = visibleIds();
     return h("div", { class: "periodbar", role: "group", "aria-label": "Property" },
       compact ? h("span", { class: "pb-label" }, "Property") : null,
       ids.map((id) => {
         const p = data.properties[id], soon = p.status !== "active", on = id === curProp;
         const b = h("button", { type: "button", class: "pb" + (on ? " on" : "") + (soon ? " soon" : ""), "aria-pressed": on ? "true" : "false" },
           p.name, soon ? h("span", { class: "soon-tag" }, "Coming soon") : null);
-        b.addEventListener("click", () => { curProp = id; try { sessionStorage.setItem("bs-prop", id); } catch {} onPick(id); });
+        b.addEventListener("click", () => { if (ownTab(id)) { location.hash = `#${ownTab(id)}`; return; } curProp = id; try { sessionStorage.setItem("bs-prop", id); } catch {} onPick(id); });
         return b;
       }));
   }
 
   function render(slug, root) {
     root.replaceChildren(sheet("Properties", "Loading…"));
-    load().then(() => draw(root)).catch((e) => { if (e.message !== "signed out") root.replaceChildren(sheet("Properties", e.message)); });
+    load().then(() => {
+      const own = ownTab(curProp);
+      // A building with its own tab is shown there, not a second time here.
+      if (own) curProp = visibleIds().find((id) => !ownTab(id)) || "";
+      draw(root);
+    }).catch((e) => { if (e.message !== "signed out") root.replaceChildren(sheet("Properties", e.message)); });
   }
 
   // `only`: draw one building inside its own tab (public/buildings.js), without the property buttons; `after` redraws that tab.
@@ -251,11 +258,16 @@
     const redraw = () => (only ? (after ? after() : draw(root, { only })) : draw(root));
     listeners.clear();
     listeners.add(redraw);
-    const visible = (data.order || Object.keys(data.properties)).filter((id) => data.properties[id] && data.properties[id].status !== "archived");
-    if (!data.properties[curProp] || data.properties[curProp].status === "archived") curProp = visible[0];
+    const visible = visibleIds();
+    if (!data.properties[curProp] || data.properties[curProp].status === "archived") curProp = visible.find((id) => !ownTab(id));
+    if (!curProp && visible.length) {
+      root.replaceChildren(sheet("Properties", "Every building has its own tab. Pick one to open it."));
+      root.firstChild.append(propChips(redraw));
+      return;
+    }
     if (!curProp) { root.replaceChildren(sheet("Properties", "No properties are on the balance sheet. Add one on the Overview (type it as real estate) and it opens here.")); return; }
     const p = data.properties[curProp];
-    const s = sheet("Properties", "Each building added on the Overview: profile and use mix, tenants and rent from the bank feed, leases read by AI, loans and the property metrics, then the building details, mortgage and ledger. Everything saves for both of you.");
+    const s = sheet("Properties", "Buildings without a tab of their own open here; the others open their own tab. Everything saves for both of you.");
     if (only) s.replaceChildren(); else s.append(propChips(redraw));
     root.replaceChildren(s);
     if (p.status !== "active") return comingSoon(s, p);
@@ -265,18 +277,17 @@
       catch (e) { if (e.message !== "signed out") toast(root, e.message, "err"); }
     };
 
-    // ---- summary
-    const t = today(), yearAgo = addMonths(t, -12);
-    const L12 = between(curProp, yearAgo, t);
-    const sched = p.mortgage && schedule(p.mortgage);
-    const bal = p.mortgage ? balanceOn(p.mortgage, t) : null;
-    s.append(kpis([
-      { label: "Net cash flow, last 12 months", value: usd(L12.netCash), neg: L12.netCash < 0, sub: "rent − costs − mortgage payments", lead: true },
-      { label: "Rent, last 12 months", value: usd(L12.rent), sub: `${p.entries.filter((e) => catType(e.category) === "income").length} rent entries on file` },
-      { label: "Costs, last 12 months", value: usd(L12.costs), sub: "taxes, insurance, repairs, other" },
-      { label: "Mortgage payment", value: sched ? usd(sched.payment, 2) : "—", sub: sched ? `principal + interest, ${p.mortgage.rate}%` : "add the loan below" },
-      { label: "Loan balance today", value: bal == null ? "—" : usd(bal), sub: p.mortgage ? `of ${usd(p.mortgage.amount)} borrowed ${fmtDate(p.mortgage.loanDate)}` : "" },
-    ]));
+    // ---- summary: a building's own tab has already shown it above this
+    if (!only && window.BSWealthModel) {
+      const top = h("div"), id = curProp;
+      s.append(top);
+      window.BSWealthModel.snapshot(true).then(({ M, Y1 }) => {
+        const pv = M.props.find((x) => x.id === id);
+        if (!pv || !top.isConnected) return;
+        top.append(window.BSWealthModel.propertyCard(M, pv, Y1));
+        if (pv.bank && pv.bank.any) top.append(window.BSPropX.bankSection(p, pv, catType, window.BSWealthModel.estimateFor(M, pv, Y1), id, () => load(true).then(redraw)));
+      }).catch((e) => console.error("property summary", e));
+    }
 
     if (window.BSPropX) s.append(window.BSPropX.sections(p, curProp, run, data));
     s.append(section("Building, mortgage and ledger"));
@@ -294,7 +305,7 @@
   function comingSoon(s, p) {
     s.append(h("div", { class: "soon-box" },
       h("h3", {}, `${p.name}`, h("span", { class: "soon-tag" }, "Coming soon")),
-      h("p", {}, `${p.name} will have the same inputs as 5100 Main. They'll open here once the property's details are ready to enter:`),
+      h("p", {}, `${p.name} will have the same inputs as the other buildings. They'll open here once the property's details are ready to enter:`),
       h("ul", { class: "soon-list" },
         h("li", {}, h("strong", {}, "Building"), " — address, purchase date and price, current value, size and units"),
         h("li", {}, h("strong", {}, "Rent"), " — monthly rent by Excel upload or entered by hand"),
@@ -333,7 +344,7 @@
     const saveBtn = h("button", { type: "button", class: "btn-small" }, "Save building details");
     saveBtn.addEventListener("click", () => run({ op: "setBuilding", building: Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value])) }, "Building details saved."));
     wrap.append(h("div", { class: "ws-row" }, field("Address", f.address), field("Purchase date", f.purchaseDate), field("Purchase price $", f.purchasePrice)),
-      h("div", { class: "ws-row" }, field("Current value $", f.currentValue, "Optional. Not used in returns yet."), field("Value as of", f.valueAsOf), field("Square feet", f.squareFeet), field("Units", f.units)),
+      h("div", { class: "ws-row" }, field("Current value $", f.currentValue, "Used as the building's value when Value from, below, is set to it"), field("Value as of", f.valueAsOf), field("Square feet", f.squareFeet), field("Units", f.units)),
       h("h4", { class: "inc-head" }, "Valuation and income"),
       h("p", { class: "note" }, "Used on the Overview and Cash Flow tabs. Value = net operating income ÷ cap rate, unless you choose the entered value. Pro forma figures are used until a year of rent is in the ledger."),
       h("div", { class: "ws-row" }, field("Market cap rate %", f.capRate), field("Value from", f.valuationMethod), field("Net operating income from", f.noiSource)),
@@ -371,7 +382,11 @@
     saveBtn.addEventListener("click", () => run({ op: "setMortgage", mortgage: val() }, "Mortgage saved."));
     const clearBtn = p.mortgage ? h("button", { type: "button", class: "link-button danger" }, "Remove mortgage") : null;
     if (clearBtn) clearBtn.addEventListener("click", () => { if (confirm("Remove the mortgage from this property?")) run({ op: "clearMortgage" }, "Mortgage removed."); });
-    const form = h("details", { class: "ws-add", open: !p.mortgage }, h("summary", {}, p.mortgage ? `${m.lender || "Loan"}: ${usd(m.amount)} at ${m.rate}%, ${m.amortYears}-year amortization${m.termYears && m.termYears < m.amortYears ? `, ${m.termYears}-year term` : ""} · edit` : "Enter the loan terms"));
+    // The balance may already be on the Overview: these terms then give that loan its payment schedule instead of adding a second one.
+    const B = window.BSBalance && window.BSBalance.data, hid = new Set((B && B.balance.hidden) || []), pid = Object.keys(data.properties).find((id) => data.properties[id] === p);
+    const row = B && Object.entries(B.balance.rows || {}).filter(([k, r]) => k.startsWith("m:") && r.side === "liability" && !hid.has(k) && r.linkedTo === `sys:prop:${pid}`).map(([, r]) => r)[0];
+    if (row) sec.append(h("p", { class: "note" }, `${row.name} is on the Overview's balance sheet. Enter its terms here to give it a payment, a maturity and a balloon; its balance still comes from the Overview, and it isn't counted twice.`));
+    const form = h("details", { class: "ws-add", open: !p.mortgage && !row }, h("summary", {}, p.mortgage ? `${m.lender || "Loan"}: ${usd(m.amount)} at ${m.rate}%, ${m.amortYears}-year amortization${m.termYears && m.termYears < m.amortYears ? `, ${m.termYears}-year term` : ""} · edit` : "Enter the loan terms"));
     form.append(h("div", { class: "ws-row" }, field("Lender", f.lender), field("Loan amount $", f.amount), field("Loan date", f.loanDate), field("First payment", f.firstPaymentDate, "Defaults to the 1st of the second month after the loan date")),
       h("div", { class: "ws-row" }, field("Interest rate %", f.rate), field("Amortization (years)", f.amortYears), field("Term / balloon (years)", f.termYears, "Leave blank if it fully amortizes"), field("Payment override $", f.paymentOverride)),
       field("Notes", f.notes), preview, h("div", { class: "ws-row-btns" }, saveBtn, clearBtn, m.updatedAt ? h("span", { class: "note inline" }, `Last saved by ${who(m.updatedBy)}, ${fmtWhen(m.updatedAt)}`) : null));
@@ -399,7 +414,7 @@
   function ledgerSection(root, p, run) {
     const cats = data.categories;
     const catOpts = cats.map((c) => [c.name, `${c.name}${c.type === "income" ? " (income)" : ""}`]);
-    const sec = section("Rent and expenses", "One ledger for the property. Rent counts as money in and every other category as money out, so enter amounts as positive numbers. A negative amount is a reversal, such as a tax refund.");
+    const sec = section("Rent and expenses", "One ledger for the building, with the entries added by hand and the bank transactions you have confirmed; the ones still waiting are under To review. Rent counts as money in and every other category as money out, so enter amounts as positive numbers. A negative amount is a reversal, such as a tax refund.");
 
     // ---- add by hand
     const a = { date: input("date", today()), category: select(catOpts, "Rent"), amount: input("number", "", { step: "0.01" }), description: input("text", "", { placeholder: "Optional" }),
@@ -552,6 +567,7 @@
   }
 
   window.BSProps = {
+    href: (id) => `#${ownTab(id) || "properties"}`, // where a building is shown
     tabs: [{ slug: "properties", name: "Properties" }],
     render,
     load, drawOne: (root, id, after) => draw(root, { only: id, after }), get data() { return data; }, catType, schedule, between, balanceOn, propChips,

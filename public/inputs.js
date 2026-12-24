@@ -70,8 +70,7 @@
     clearTimeout(dashSaveTimer);
     dashSaveTimer = setTimeout(() => save("tax", { tax: { marginalOrdinary: ta.ord, marginalQualified: ta.qual, stateRate: ta.state, rocPct: ta.roc, niit: ta.niit, deductMarginInterest: ta.dedInt } }).catch(() => {}), 1200);
   }
-  // First load: redraw the Overview so accounts from the Inputs page (the IRA) are included.
-  load().then(() => { if (!location.hash || location.hash === "#overview") window.dispatchEvent(new HashChangeEvent("hashchange")); }).catch(() => {});
+  load().catch(() => {}); // the Overview waits for this, so its accounts and tax rates are in the first drawing
 
   const propsData = () => (window.BSProps ? window.BSProps.load(true) : api("/api/properties"));
 
@@ -207,7 +206,9 @@
     if (!propSel || !ids.includes(propSel)) propSel = ids[0];
     wrap.append(h("div", { class: "periodbar" }, ids.map((id) => h("button", { type: "button", class: "pb" + (id === propSel ? " on" : ""), onclick: () => { propSel = id; renderInputs(root); } }, D.properties[id].name))));
     const pid = propSel, p = D.properties[pid], b = p.building || {}, pi = JSON.parse(JSON.stringify(I.properties[pid] || {}));
-    pi.rentRoll = pi.rentRoll || []; pi.expenses = pi.expenses || {}; pi.depreciation = pi.depreciation || { costSeg: {} }; pi.depreciation.costSeg = pi.depreciation.costSeg || {}; pi.sale = pi.sale || {};
+    pi.rentRoll = pi.rentRoll || []; pi.expenses = pi.expenses || {}; pi.vacancyPct = pi.vacancyPct ?? b.vacancyPct;
+    // Not entered here yet: start from the building's own record.
+    pi.depreciation = pi.depreciation || { costBasis: b.purchasePrice > 0 ? b.purchasePrice + (b.improvements || 0) : null, landPct: b.landPct, placedInService: b.placedInService || b.purchaseDate, life: b.propertyType === "commercial" || b.propertyType === "mixed" ? 39 : 27.5, costSeg: {} }; pi.depreciation.costSeg = pi.depreciation.costSeg || {}; pi.sale = pi.sale || {};
     const adminLoan = L && L.loans.find((l) => (l.status || "open") === "open" && l.secures === pid && l.kind !== "margin");
 
     // value
@@ -225,11 +226,11 @@
       const mA = numIn(m.amount, "1000"), mR = numIn(m.rate, "0.01"), mY = numIn(m.amortYears ?? 30, "1"), mT = numIn(m.termYears, "1"), mD = dateIn(m.loanDate), mF = dateIn(m.firstPaymentDate), mL = txtIn(m.lender);
       wrap.append(h("div", { class: "tax-form" }, field("Loan amount $", mA), field("Rate %", mR), field("Amortization (years)", mY), field("Balloon / term (years)", mT, "Blank if fully amortizing"), field("Loan date", mD), field("First payment", mF), field("Lender", mL)),
         h("div", { class: "toolbar" }, h("button", { class: "btn-small ghost", type: "button", onclick: async () => {
-          try { await api("/api/properties", { version: D.version, property: pid, op: "setMortgage", mortgage: { amount: mA.value, rate: mR.value, amortYears: mY.value, termYears: mT.value, loanDate: mD.value, firstPaymentDate: mF.value, lender: mL.value, notes: "" } }); toast(root.firstChild, "Mortgage saved."); if (window.BSProps) window.BSProps.load(true); renderInputs(root); }
+          try { await api("/api/properties", { version: D.version, property: pid, op: "setMortgage", mortgage: { amount: mA.value, rate: mR.value, amortYears: mY.value, termYears: mT.value, loanDate: mD.value, firstPaymentDate: mF.value, lender: mL.value, notes: m.notes || "", paymentOverride: m.paymentOverride ?? null } }); toast(root.firstChild, "Mortgage saved."); if (window.BSProps) window.BSProps.load(true); renderInputs(root); }
           catch (e) { toast(root.firstChild, e.message, "err"); } } }, "Save mortgage")));
     }
     const invPct = numIn(pi.interestInvestmentPct, "0.1");
-    wrap.append(h("div", { class: "tax-form" }, field("Share of mortgage interest traced to investments %", invPct, "Refinance cash-out that went into the portfolio: that interest is investment interest (Form 4952), not a rental expense. 5100 Main starts at 30.2% ($1.51M ÷ $5.0M).")));
+    wrap.append(h("div", { class: "tax-form" }, field("Share of mortgage interest traced to investments %", invPct, "Refinance cash-out that went into the portfolio: that interest is investment interest (Form 4952), not a rental expense.")));
 
     // rent roll
     wrap.append(h("h4", { class: "inc-head" }, "Rent roll"));
@@ -285,7 +286,7 @@
     const dep = { basis: numIn(d0.costBasis, "1000"), land: numIn(d0.landPct ?? 20, "1"), pis: dateIn(d0.placedInService), life: sel([[27.5, "27.5 years (residential)"], [39, "39 years (commercial)"]], d0.life || 27.5), prior: numIn(d0.priorDepreciation, "1"),
       csDone: check("A cost segregation study has been done (or is planned)", cs.done), csYear: numIn(cs.year, "1"), p5: numIn(cs.pct5, "0.1"), p7: numIn(cs.pct7, "0.1"), p15: numIn(cs.pct15, "0.1"), bonus: numIn(cs.bonusPct ?? 100, "1") };
     wrap.append(h("h4", { class: "inc-head" }, "Depreciation and cost segregation"), h("div", { class: "tax-form" },
-      field("Cost basis $", dep.basis, "Purchase price plus capital improvements (starts at the current value until entered)"), field("Land share %", dep.land, "Land doesn't depreciate"),
+      field("Cost basis $", dep.basis, "Purchase price plus capital improvements"), field("Land share %", dep.land, "Land doesn't depreciate"),
       field("Placed in service", dep.pis), field("Recovery period", dep.life), field("Depreciation taken before this year $", dep.prior, "Used for the sale estimate when the in-service date is blank"),
       dep.csDone.el, field("Study year", dep.csYear), field("5-year property % of building", dep.p5, "Carpet, appliances, fixtures"), field("7-year property %", dep.p7), field("15-year land improvements %", dep.p15, "Paving, landscaping, site lighting"),
       field("Bonus depreciation %", dep.bonus, "100% for property acquired after 1/19/2025 (P.L. 119-21); Illinois adds it back")));
@@ -309,7 +310,7 @@
     const wrap = h("div", { "data-sec": "Loans & rates" });
     wrap.append(section("Loans & rates", L ? `Fed Funds target ${L.fed && L.fed.upper != null ? `${L.fed.lower}–${L.fed.upper}%` : "unavailable"}${L.fed && L.fed.overridden ? " (overridden on the Admin tab)" : " (live from the New York Fed)"}. Floating loans, including the Schwab margin loan, are priced as the Fed Funds upper bound plus the spread.` : "Loans couldn't be loaded."));
     if (!L) return wrap;
-    const secOpts = [["", "—"], ["portfolio", "Portfolio"], ["other", "Other"]].concat((D.order || []).map((id) => [id, D.properties[id].name]));
+    const secOpts = [["", "—"], ["portfolio", "Portfolio"], ["other", "Other"]].concat((D.order || []).filter((id) => D.properties[id].status !== "archived" || L.loans.some((l) => l.secures === id)).map((id) => [id, D.properties[id].name]));
     const kinds = [["amortizing", "Amortizing"], ["interest-only", "Interest-only"], ["margin", "Margin"], ["line", "Line of credit"]];
     const rowsEl = h("tbody");
     const row = (l) => {
@@ -326,7 +327,7 @@
     rowsEl.append(row({ kind: "margin", rateType: "floating", spread: 0.75, secures: "portfolio", name: "" }));
     wrap.append(h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "grid dgrid inp-loans" },
       h("thead", {}, h("tr", {}, ["Name", "Kind", "Rate", "Fixed %", "Spread %", "Original amount", "Amort. months", "First payment", "Secured by", "Rate now", "Balance", ""].map((x) => h("th", {}, x)))), rowsEl)));
-    const placeholders = (D.order || []).filter((id) => D.properties[id].mortgage && D.properties[id].mortgage.placeholder);
+    const placeholders = (D.order || []).filter((id) => D.properties[id].status === "active" && D.properties[id].mortgage && D.properties[id].mortgage.placeholder);
     wrap.append(h("p", { class: "note" }, `The last row adds a loan (it starts as a margin loan at Fed + 0.75%; change as needed). Property mortgages entered under Properties are used when no loan here is secured by that building.${placeholders.length ? ` Placeholder mortgages in use: ${placeholders.map((id) => D.properties[id].name).join(", ")}.` : ""} Balances, closing and history are on the Admin tab.`));
     return wrap;
   }
@@ -411,7 +412,12 @@
     wrap.append(h("p", { class: "note" }, L.checks.length ? "" : `All ${symbolsChecked.size} holdings match the share counts and cost basis on file.`,
       (L.aligned || []).length ? ` Wash-sale adjustments Schwab added to replacement shares (${usd(sum(L.aligned, (a) => a.amount))} across ${L.aligned.length} holdings) are carried on the lots bought around those sales.` : "",
       (L.estimatedSymbols || []).length ? ` Estimated cost on ${L.estimatedSymbols.join(", ")} (shares that came in without a purchase record).` : ""));
-    if (L.checks.length) wrap.append(h("ul", { class: "ov-warn" }, L.checks.map((c) => h("li", {}, `${c.symbol}: ${c.issue}`))));
+    if (L.checks.length) {
+      const shares = L.checks.filter((c) => c.kind !== "cost"), cost = L.checks.filter((c) => c.kind === "cost");
+      wrap.append(h("div", { class: "ov-warn", style: "padding:0.7rem 1rem" },
+        h("p", { style: "margin:0 0 0.4rem" }, `${new Set(L.checks.map((c) => c.symbol)).size} funds don't match the ${L.asOf} holdings. The history on file runs ${L.firstDate} to ${L.lastTx}${L.lastFileTo ? `, with Schwab's own gains through ${L.lastFileTo}` : ""}. ${shares.length ? "Share counts are off when trades are missing: upload a Schwab transactions export that covers the whole period. " : ""}${cost.length ? "Cost alone is off when a sale used other lots: upload a newer Realized Gain/Loss export." : ""}`),
+        [["Share count doesn't match", shares], ["Only the cost doesn't match", cost]].filter(([, l]) => l.length).map(([t, l]) => h("details", {}, h("summary", {}, `${t} (${l.length})`), h("ul", {}, l.map((c) => h("li", {}, `${c.symbol}: ${c.issue}`)))))));
+    }
     if ((L.afterFile || []).length) {
       wrap.append(h("h4", { class: "inc-head" }, `Sales after Schwab's ${L.lastFileTo ? `${L.lastFileTo} ` : ""}realized export`), h("p", { class: "note" }, "Counted in this estimate until a newer Schwab Realized Gain/Loss export covers them; then Schwab's figures replace these."),
         table([{ label: "Symbol", get: (c) => c.symbol }, { label: "Opened", get: (c) => c.opened || "—" }, { label: "Sold", get: (c) => c.closed }, { label: "Shares", num: 1, get: (c) => c.qty.toFixed(4).replace(/\.?0+$/, "") },
@@ -432,8 +438,12 @@
   async function renderTaxPlan(root) {
     root.replaceChildren(sheet("Tax Plan", "Loading…"));
     let X;
-    try { X = await api(`/api/inputs?view=tax${annualize ? "&annualize=1" : ""}`); } catch (e) { root.replaceChildren(sheet("Tax Plan", e.message)); return; }
-    const s = sheet(`Tax Plan, ${X.year}`, "A full-year estimate of federal and Illinois tax on everything this site tracks: portfolio distributions and realized gains, margin interest, both buildings (rent, expenses, mortgage interest, depreciation and cost segregation), passive-loss limits, QBI and the 3.8% net investment income tax. Change any assumption on the Inputs page. A planning estimate to review with Jason, not tax advice.");
+    try {
+      // Each building's year as its own tab shows it, so the plan and the building agree.
+      const figures = await window.BSWealthModel.yearFigures().catch(() => ({}));
+      X = await api(`/api/inputs?view=tax${annualize ? "&annualize=1" : ""}&buildings=${encodeURIComponent(JSON.stringify(figures))}`);
+    } catch (e) { root.replaceChildren(sheet("Tax Plan", e.message)); return; }
+    const s = sheet(`Tax Plan, ${X.year}`, "A full-year estimate of federal and Illinois tax on everything this site tracks: portfolio distributions and realized gains, margin interest, the buildings (rent, expenses, mortgage interest, depreciation and cost segregation), passive-loss limits, QBI and the 3.8% net investment income tax. Change any assumption on the Inputs page. A planning estimate to review with Jason, not tax advice.");
     const tog = h("div", { class: "periodbar" }, [["1", "Full-year estimate"], ["0", "Year to date only"]].map(([v, l]) => h("button", { type: "button", class: "pb" + ((annualize ? "1" : "0") === v ? " on" : ""), onclick: () => { annualize = v === "1"; try { sessionStorage.setItem("bs-tax-ann", v); } catch {} renderTaxPlan(root); } }, l)));
     s.append(tog);
     s.append(kpis([
@@ -455,11 +465,11 @@
       line("Short-term realized", Cp.st), line("Long-term realized", Cp.lt), line("Capital gain distributions and other gains", Cp.netLT - Cp.lt + Cp.ltCF), line("Short-term loss carried in", -Cp.stCF), line("Long-term loss carried in", -Cp.ltCF),
       line("Net capital gain / (loss)", Cp.net, "sum"), line("Taxed at long-term rates", Cp.prefGain), line("Loss deducted against ordinary income", -Cp.lossDeduction), line("Loss carried to next year", -(Cp.carryST + Cp.carryLT), "total")]);
     s.append(lotsSection());
-    s.append(section("Rentals (Schedule E)", "Rent and expenses from the rent roll and expense inputs; mortgage interest from each loan's schedule, split between rental and investment use; depreciation straight-line plus any cost segregation and bonus."));
+    s.append(section("Rentals (Schedule E)", "Rent and expenses from the rent roll and expense inputs, or from the building's own tab when there is no rent roll; mortgage interest from each loan's schedule, split between rental and investment use; depreciation straight-line plus any cost segregation and bonus."));
     s.append(table([
       { label: "", get: (r) => h("strong", {}, r.name) }, { label: "Rent (after vacancy)", num: 1, get: (r) => usd(r.rent) }, { label: "Operating expenses", num: 1, get: (r) => usd(-r.opex), raw: (r) => -r.opex },
       { label: "Mortgage interest (rental)", num: 1, get: (r) => usd(-r.rentalInterest), raw: () => -1 }, { label: "Depreciation", num: 1, get: (r) => usd(-r.dep.federal), raw: () => -1 },
-      { label: "Net", num: 1, get: (r) => h("strong", {}, usd(r.net)), raw: (r) => r.net }, { label: "Interest to Form 4952", num: 1, get: (r) => (r.investInterest ? usd(r.investInterest) : "—") }, { label: "Loan used", get: (r) => r.loanSrc },
+      { label: "Net", num: 1, get: (r) => h("strong", {}, usd(r.net)), raw: (r) => r.net }, { label: "Interest to Form 4952", num: 1, get: (r) => (r.investInterest ? usd(r.investInterest) : "—") }, { label: "Rent from", get: (r) => r.src }, { label: "Loan used", get: (r) => r.loanSrc },
     ], X.rentals));
     X.rentals.forEach((r) => { if (r.dep.bonus || r.dep.costSeg) s.append(h("p", { class: "note" }, `${r.name}: straight-line ${usd(r.dep.straightLine)}, cost-segregated MACRS ${usd(r.dep.costSeg)}, bonus ${usd(r.dep.bonus)}. Illinois allows ${usd(r.dep.illinois)}.${r.depNotes.length ? " " + r.depNotes.join(" ") : ""}`)); });
     const PA = X.passive;
@@ -506,27 +516,31 @@
     if (!valSel || !ids.includes(valSel)) valSel = ids[0];
     s.append(h("div", { class: "periodbar" }, ids.map((id) => h("button", { type: "button", class: "pb" + (id === valSel ? " on" : ""), onclick: () => { valSel = id; renderValuation(root); } }, D.properties[id].name))));
     const pid = valSel, p = D.properties[pid], b = p.building || {}, pi = S.inputs.properties[pid] || { rentRoll: [], expenses: {} };
-    const e = pi.expenses || {};
-    const gross0 = sum(pi.rentRoll || [], (u) => (u.vacant ? 0 : (u.rent || 0) * 12)) || b.grossRent || 0;
-    const F = { gross: numIn(Math.round(gross0), "1000"), vac: numIn(pi.vacancyPct ?? b.vacancyPct ?? 5, "0.5"), other: numIn(0, "100"),
-      tax: numIn(e.propertyTax || 0, "100"), ins: numIn(e.insurance || 0, "100"), rep: numIn(e.repairs || 0, "100"), util: numIn(e.utilities || 0, "100"), mgmt: numIn(e.managementPct || 0, "0.1"), res: numIn(e.reserves || 0, "100"), oth: numIn(e.other || 0, "100"),
+    const e = pi.expenses || {}, roll = sum(pi.rentRoll || [], (u) => (u.vacant ? 0 : (u.rent || 0) * 12)), typed = Object.values(e).some((v) => v > 0);
+    // Without a rent roll, start from the year the building's own tab shows; those figures aren't saved from here.
+    const seen = !roll ? (await window.BSWealthModel.yearFigures().catch(() => ({})))[pid] || null : null, fromTab = seen && seen.rent > 0;
+    const gross0 = roll || (fromTab ? seen.rent : b.grossRent) || 0;
+    const F = { gross: numIn(Math.round(gross0), "1000"), vac: numIn(fromTab ? 0 : pi.vacancyPct ?? b.vacancyPct ?? 5, "0.5"), other: numIn(0, "100"),
+      tax: numIn(e.propertyTax || 0, "100"), ins: numIn(e.insurance || 0, "100"), rep: numIn(e.repairs || 0, "100"), util: numIn(e.utilities || 0, "100"), mgmt: numIn(e.managementPct || 0, "0.1"), res: numIn(e.reserves || 0, "100"), oth: numIn(e.other || (!typed ? Math.round(fromTab ? seen.opex : b.opexAnnual || 0) : 0), "100"),
       cap: numIn(b.capRate || 6.5, "0.05") };
     s.append(h("div", { class: "tax-form" },
-      field("Gross potential rent $ / yr", F.gross, "From the rent roll on the Inputs page"), field("Vacancy & credit loss %", F.vac), field("Other income $ / yr", F.other, "Parking, laundry, fees"),
+      field("Gross potential rent $ / yr", F.gross, roll ? "From the rent roll on the Inputs page" : fromTab ? "Last 12 months, from the building's tab" : "From the pro forma"), field("Vacancy & credit loss %", F.vac), field("Other income $ / yr", F.other, "Parking, laundry, fees"),
       field("Property tax $", F.tax), field("Insurance $", F.ins), field("Repairs & maintenance $", F.rep), field("Utilities $", F.util), field("Management % of collected", F.mgmt), field("Reserves $", F.res), field("Other expenses $", F.oth),
       field("Cap rate %", F.cap)));
     const out = h("div");
     s.append(out);
+    let touched = false; // figures typed on this page are saved as the building's expenses; the starting ones aren't
+    ["vac", "tax", "ins", "rep", "util", "mgmt", "res", "oth"].forEach((k) => F[k].addEventListener("input", () => { touched = true; }));
     const calc = () => {
       const g = num(F.gross.value) || 0, egi = g * (1 - (num(F.vac.value) || 0) / 100) + (num(F.other.value) || 0);
       const opex = ["tax", "ins", "rep", "util", "res", "oth"].reduce((a, k) => a + (num(F[k].value) || 0), 0) + egi * (num(F.mgmt.value) || 0) / 100;
       const noi = egi - opex, cap = num(F.cap.value) || 0;
-      const loan = p.mortgage ? p.mortgage.amount : null;
+      const loan = (seen && seen.debt) || (p.mortgage ? p.mortgage.amount : null);
       const grid = [-1, -0.5, -0.25, 0, 0.25, 0.5, 1].map((d) => cap + d).filter((c) => c > 0);
       out.replaceChildren(kpis([
         { label: "Effective gross income", value: usd(egi) }, { label: "Operating expenses", value: usd(opex), sub: egi ? `${pct((opex / egi) * 100)} expense ratio` : "" },
         { label: "NOI", value: usd(noi), lead: true }, { label: `Value at ${cap}%`, value: cap ? usd(noi / (cap / 100)) : "—", lead: true, sub: b.currentValue ? `entered value ${usd(b.currentValue)}` : "" },
-        { label: "Loan to value", value: cap && loan ? pct((loan / (noi / (cap / 100))) * 100) : "—", sub: loan ? `${usd(loan)} loan${p.mortgage.placeholder ? " (placeholder)" : ""}` : "" },
+        { label: "Loan to value", value: cap && loan ? pct((loan / (noi / (cap / 100))) * 100) : "—", sub: loan ? `${usd(loan)} loan${p.mortgage && p.mortgage.placeholder ? " (placeholder)" : ""}` : "" },
       ]), table([{ label: "Cap rate", get: (r) => (r.c === cap ? h("strong", {}, pct(r.c, 2)) : pct(r.c, 2)) }, { label: "Value", num: 1, get: (r) => usd(r.v) }, { label: "Per unit", num: 1, get: (r) => (b.units ? usd(r.v / b.units) : "—") }, { label: "Per sq ft", num: 1, get: (r) => (b.squareFeet ? usd(r.v / b.squareFeet) : "—") }],
         grid.map((c) => ({ c, v: noi / (c / 100), _class: c === cap ? "sum" : null }))));
       return { noi, cap };
@@ -535,10 +549,10 @@
     calc();
     s.append(h("div", { class: "toolbar" }, h("button", { class: "btn-small", type: "button", onclick: async () => {
       const { cap } = calc();
-      try { await save("property", { property: pid, data: { ...pi, vacancyPct: F.vac.value, expenses: { propertyTax: F.tax.value, insurance: F.ins.value, repairs: F.rep.value, utilities: F.util.value, managementPct: F.mgmt.value, reserves: F.res.value, other: F.oth.value } }, value: { method: "cap", capRate: cap } });
+      try { await save("property", { property: pid, data: !touched ? undefined : { ...pi, vacancyPct: F.vac.value, expenses: { propertyTax: F.tax.value, insurance: F.ins.value, repairs: F.rep.value, utilities: F.util.value, managementPct: F.mgmt.value, reserves: F.res.value, other: F.oth.value } }, value: { method: "cap", capRate: cap } });
         if (window.BSProps) window.BSProps.load(true); toast(root.firstChild, `${p.name} now valued at NOI ÷ ${cap}% everywhere.`); }
       catch (err) { toast(root.firstChild, err.message, "err"); }
-    } }, "Use this cap rate for the building's value"), h("span", { class: "note inline" }, "Saves the expenses and switches the valuation method to NOI ÷ cap rate. The rent roll stays on the Inputs page.")));
+    } }, "Use this cap rate for the building's value"), h("span", { class: "note inline" }, "Switches the building's value to its net operating income ÷ this cap rate, and saves any expenses you changed here. The rent roll stays on the Inputs page.")));
 
     // market search
     s.append(section("Market cap rates", "Searches the web for current cap rates on similar buildings in the area (broker surveys, market reports and comparable sales) and lists every source. Takes about a minute."));

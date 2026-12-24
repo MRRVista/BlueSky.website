@@ -83,6 +83,10 @@
     const p = B.data.properties[B.current];
     if (!p || p.status !== "active") return null;
     const x = B.between(B.current, lo, hi);
+    // Bank transactions the site recognized count here too, as on the building's own tab.
+    const wait = window.BSPropX ? window.BSPropX.recognized(p, lo, hi) : { rent: 0, costs: 0, n: 0 };
+    x.rent += wait.rent; x.costs += wait.costs; x.entries += wait.n;
+    x.netCash = (x.netCash || 0) + wait.rent - wait.costs; x.economic = (x.economic || 0) + wait.rent - wait.costs;
     if (gLayer === "rents") return { name: p.name, rent: x.rent, costs: 0, interest: 0, principal: 0, payment: 0, balloon: 0, economic: x.rent, netCash: x.rent, entries: x.entries };
     return { name: p.name, ...x };
   }
@@ -98,7 +102,7 @@
         const D = B.data;
         if (!D.properties[B.current] || D.properties[B.current].status !== "active") B.current = (D.order || Object.keys(D.properties)).find((id) => D.properties[id].status === "active") || B.current;
         wrap.append(h("div", { class: "periodbar", role: "group", "aria-label": "Property" }, h("span", { class: "pb-label" }, "Property"),
-          (D.order || Object.keys(D.properties)).map((id) => {
+          (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status !== "archived").map((id) => {
             const p = D.properties[id], soon = p.status !== "active", on = !soon && id === B.current;
             const b = h("button", { type: "button", class: "pb" + (on ? " on" : "") + (soon ? " soon" : ""), "aria-pressed": on ? "true" : "false", disabled: soon, title: soon ? `${p.name}: coming soon` : p.name },
               p.name, soon ? h("span", { class: "soon-tag" }, "Coming soon") : null);
@@ -737,7 +741,7 @@
         { label: "Principal paid", value: usd(X.principal + X.balloon), sub: "pays down the loan; not a cost" },
         { label: "Property net cash", value: usd(X.netCash), sub: "rent − costs − mortgage payments" });
       s.append(kpis(items));
-      if (!X.entries && !X.payment) s.append(h("p", { class: "note" }, `No ${full ? "rent, expenses or mortgage payments" : "rent"} are on file for ${X.name} in this period. Add them on the Properties tab.`));
+      if (!X.entries && !X.payment) s.append(h("p", { class: "note" }, `No ${full ? "rent, expenses or mortgage payments" : "rent"} are on file for ${X.name} in this period. Add them on the building's tab.`));
     }
 
     s.append(h("div", { class: "explain" },

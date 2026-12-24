@@ -46,7 +46,7 @@ function shell({ title, email, body, script = "", variant = "" }) {
 
 function homePage(email) {
   return shell({
-    title: "5100 Main Equity Strip",
+    title: "Overview",
     email,
     variant: "report",
     body: `<nav class="tabs" id="tabs" aria-label="Report tabs"></nav>
