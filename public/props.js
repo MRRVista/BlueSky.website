@@ -1,6 +1,6 @@
 // Blue Sky properties: building details, rent and expense ledger (manual entry and Excel upload),
 // mortgage terms and schedule. Everything saves to the server and is shared by every signed-in user.
-// Also exposes the math the Performance tab uses to layer the property onto the portfolio.
+// Also exposes the property math the other tabs use.
 (function () {
   const usd = (n, d = 0) => n == null || !isFinite(n) ? "—" : (n < 0 ? "−" : "") + "$" + Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
   const fmtDate = (iso) => { if (!iso) return "—"; const [y, m, d] = String(iso).slice(0, 10).split("-"); return `${+m}/${+d}/${y}`; };
@@ -59,7 +59,6 @@
 .soon-list { margin: 0.5rem 0 0.25rem; padding-left: 1.1rem; }
 .soon-list li { margin: 0.3rem 0; }
 .ws-file { font: inherit; font-size: 0.875rem; }
-.layerbar { margin-bottom: 0.4rem; }
 .bm-ticker { font: inherit; font-size: 0.9rem; color: #0c1c36; border: 1px solid #c9d4e3; border-radius: 4px; padding: 0.45rem 0.6rem; width: 7.5rem; text-transform: uppercase; }
 .bm-ticker:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 3px rgba(201, 162, 98, 0.28); }
 ` }));
@@ -90,7 +89,7 @@
     return data;
   }
 
-  /* ======================= math (shared with Performance) ======================= */
+  /* ======================= math (shared with the other tabs) ======================= */
   const catType = (name, d = data) => ((d && d.categories.find((c) => c.name === name)) || {}).type || "expense";
   function addMonths(d, n) {
     const y = +d.slice(0, 4), m = +d.slice(5, 7) - 1, day = +d.slice(8, 10);
@@ -312,8 +311,7 @@
         h("li", {}, h("strong", {}, "Building"), " — address, purchase date and price, current value, size and units"),
         h("li", {}, h("strong", {}, "Rent"), " — monthly rent by Excel upload or entered by hand"),
         h("li", {}, h("strong", {}, "Expenses"), " — property taxes, insurance, repairs, utilities, management and other costs, by upload or by hand"),
-        h("li", {}, h("strong", {}, "Mortgage"), " — loan amount, date, rate and amortization, with the payment schedule calculated"),
-        h("li", {}, h("strong", {}, "Performance"), " — its own property layer alongside the portfolio")),
+        h("li", {}, h("strong", {}, "Mortgage"), " — loan amount, date, rate and amortization, with the payment schedule calculated")),
       h("p", { class: "note" }, "Switch it on when you're ready to enter its details. It then appears on the Overview and Cash Flow tabs."),
       h("div", { class: "ws-row-btns" }, h("button", { type: "button", class: "btn-small", onclick: async (e) => {
         if (!confirm(`Switch on ${p.name}? Its building, rent, expense and mortgage inputs will open.`)) return;

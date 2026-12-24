@@ -285,7 +285,7 @@
         analytics = a; window.BSAnalytics = a;
         window.dispatchEvent(new CustomEvent("bs:data-changed", { detail: [] }));
         // Redraw a page that shows the lots, unless someone has started on it.
-        if (["", "#overview", "#taxplan"].includes(location.hash) && window.scrollY < 40 && !/^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement || {}).tagName || "")) route();
+        if (["", "#overview", "#taxplan", "#performance"].includes(location.hash) && window.scrollY < 40 && !/^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement || {}).tagName || "")) route();
       }).catch(() => {});
     })
     .catch((err) => {

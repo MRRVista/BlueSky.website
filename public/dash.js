@@ -1,4 +1,4 @@
-// Blue Sky analytics dashboard: Performance (returns with dollar gains and losses) and Income (gross, taxes and net, with the tax picture).
+// Blue Sky analytics dashboard: Schwab Accounts (slug `performance`: returns with dollar gains and losses, …965 in full plus the IRA and Roths) and Income (gross, taxes and net, with the tax picture).
 (function () {
   const usd = (n, d = 0) => n == null || !isFinite(n) ? "—" : (n < 0 ? "−" : "") + "$" + Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
   const pct = (n, d = 2) => n == null || !isFinite(n) ? "—" : (n < 0 ? "−" : "") + Math.abs(n * 100).toFixed(d) + "%";
@@ -73,47 +73,6 @@
 
   /* ---------- reporting windows ---------- */
   let winKey = (() => { try { return sessionStorage.getItem("bs-win") || "YTD"; } catch { return "YTD"; } })();
-  let gLayer = (() => { try { return sessionStorage.getItem("bs-layer") || "portfolio"; } catch { return "portfolio"; } })();
-  let propsRequested = false;
-  const LAYERS = [["portfolio", "Portfolio only"], ["rents", "+ Rents"], ["full", "+ Rents, costs & mortgage"]];
-  // Property cash flows between two dates for the selected layer (null when only the portfolio is shown).
-  const home = (p) => (p.profile || {}).useType === "home"; // a primary home has no rents to add
-  function propLayer(lo, hi) {
-    const B = window.BSProps;
-    if (gLayer === "portfolio" || !B || !B.data) return null;
-    const p = B.data.properties[B.current];
-    if (!p || p.status !== "active" || home(p)) return null;
-    const x = B.between(B.current, lo, hi);
-    // Bank transactions the site recognized count here too, as on the building's own tab.
-    const wait = window.BSPropX ? window.BSPropX.recognized(p, lo, hi) : { rent: 0, costs: 0, n: 0 };
-    x.rent += wait.rent; x.costs += wait.costs; x.entries += wait.n;
-    x.netCash = (x.netCash || 0) + wait.rent - wait.costs; x.economic = (x.economic || 0) + wait.rent - wait.costs;
-    if (gLayer === "rents") return { name: p.name, rent: x.rent, costs: 0, interest: 0, principal: 0, payment: 0, balloon: 0, economic: x.rent, netCash: x.rent, entries: x.entries };
-    return { name: p.name, ...x };
-  }
-  function layerBar(rerender) {
-    const B = window.BSProps;
-    const wrap = h("div", { class: "periodpick layerbar" });
-    const pick = (k) => { gLayer = k; try { sessionStorage.setItem("bs-layer", k); } catch {} rerender(); };
-    wrap.append(h("div", { class: "periodbar", role: "group", "aria-label": "What to include" }, h("span", { class: "pb-label" }, "Include"),
-      LAYERS.map(([k, label]) => { const on = gLayer === k; const b = h("button", { type: "button", class: "pb" + (on ? " on" : ""), "aria-pressed": on ? "true" : "false" }, label); b.addEventListener("click", () => pick(k)); return b; })));
-    if (gLayer !== "portfolio") {
-      if (!B || !B.data) wrap.append(h("p", { class: "note" }, B ? "Loading property data…" : "Property data isn't available."));
-      else {
-        const D = B.data;
-        if (!D.properties[B.current] || D.properties[B.current].status !== "active" || home(D.properties[B.current])) B.current = (D.order || Object.keys(D.properties)).find((id) => D.properties[id].status === "active" && !home(D.properties[id])) || B.current;
-        wrap.append(h("div", { class: "periodbar", role: "group", "aria-label": "Property" }, h("span", { class: "pb-label" }, "Property"),
-          (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status !== "archived" && !home(D.properties[id])).map((id) => {
-            const p = D.properties[id], soon = p.status !== "active", on = !soon && id === B.current;
-            const b = h("button", { type: "button", class: "pb" + (on ? " on" : "") + (soon ? " soon" : ""), "aria-pressed": on ? "true" : "false", disabled: soon, title: soon ? `${p.name}: coming soon` : p.name },
-              p.name, soon ? h("span", { class: "soon-tag" }, "Coming soon") : null);
-            b.addEventListener("click", () => { B.current = id; rerender(); });
-            return b;
-          })));
-      }
-    }
-    return wrap;
-  }
   let custom = (() => { try { return JSON.parse(sessionStorage.getItem("bs-custom") || "null"); } catch { return null; } })();
   const windowsOf = (A) => A.performance.windows || [];
   const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -601,11 +560,18 @@
   // realized results are dated, so they split exactly; unrealized change and total gain only exist
   // per statement period, so a period spanning several months is reported as one combined group.
   function monthlyGains(A, from, to) {
-    const P = A.performance;
+    const P = A.performance, periods = [];
+    // Several values inside one calendar month (daily readings, days with a large deposit) are one month here, returns linked.
+    P.periods.filter((p) => p.start >= from && p.end <= to).forEach((p) => {
+      const m = periods[periods.length - 1], ym = (q) => addDaysIso(q.start, 1).slice(0, 7);
+      if (!m || ym(m) !== ym(p) || m.end.slice(0, 7) !== ym(m) || p.end.slice(0, 7) !== ym(p)) { periods.push({ ...p }); return; }
+      m.ret = (1 + (m.ret || 0)) * (1 + (p.ret || 0)) - 1; m.end = p.end; m.end_value = p.end_value; m.flowHeavy = m.flowHeavy || p.flowHeavy;
+      ["netFlow", "income", "interest", "realized", "unrealized", "gain"].forEach((k) => { m[k] += p[k]; });
+    });
     const items = A.income.items;
     const lots = Object.values(A.realized).flatMap((r) => r.detail);
     const months = [], groups = [];
-    P.periods.filter((p) => p.start >= from && p.end <= to).forEach((p) => {
+    periods.forEach((p) => {
       const first = addDaysIso(p.start, 1).slice(0, 7), lastM = p.end.slice(0, 7);
       const ms = [];
       for (let m = first; m <= lastM; m = addDaysIso(monthEnd(m), 1).slice(0, 7)) ms.push(m);
@@ -646,8 +612,6 @@
     const gainSum = sum(MG.months.filter((m) => !m.group), (m) => m.gain) + sum(MG.groups, (g) => g.gain);
     const tot = { income: sum(MG.months, (m) => m.income), interest: sum(MG.months, (m) => m.interest), realized: sum(MG.months, (m) => m.realized),
       unrealized: sum(MG.months.filter((m) => !m.group), (m) => m.unrealized) + sum(MG.groups, (g) => g.unrealized), net: sum(MG.months.filter((m) => !m.group), (m) => m.netFlow) + sum(MG.groups, (g) => g.netFlow) };
-    const X = MG.layer && MG.layer !== "portfolio", full = MG.layer === "full";
-    const pv = (r, k) => (r.isGroup ? r.prop[k] : r.prop[k]);
     const cols = [
       { label: "Month", get: (r) => (r.isGroup ? h("strong", {}, r.label) : r.label), total: "Total" },
       { label: "Begin value", num: 1, get: (r) => dash(r, usd(r.begin)), total: "" },
@@ -657,58 +621,136 @@
       { label: "Realized", num: 1, get: (r) => usd(r.realized), raw: (r) => r.realized, total: usd(tot.realized) },
       { label: "Future CG tax asset / (liability)", num: 1, get: (r) => usd(r.cgTax || 0), raw: (r) => r.cgTax, total: usd(sum(MG.months, (m) => m.cgTax || 0)) },
       { label: "Unrealized", num: 1, get: (r) => dash(r, usd(r.unrealized)), raw: (r) => (r.group && !r.isGroup ? null : r.unrealized), total: usd(tot.unrealized) },
-      { label: X ? "Portfolio total" : "Total", num: 1, get: (r) => dash(r, X ? usd(r.gain) : h("strong", {}, usd(r.gain))), raw: (r) => (r.group && !r.isGroup ? null : r.gain), total: usd(gainSum) },
+      { label: "Total", num: 1, get: (r) => dash(r, h("strong", {}, usd(r.gain))), raw: (r) => (r.group && !r.isGroup ? null : r.gain), total: usd(gainSum) },
       { label: "Return", num: 1, get: (r) => dash(r, pct(r.ret) + (r.estimated ? " *" : "")), raw: (r) => (r.group && !r.isGroup ? null : r.ret), total: pct(P.twr) },
     ];
-    if (X) {
-      // Property amounts are exact by month; group rows repeat the sum of their months, so totals use months only.
-      const pt = (k) => sum(MG.months, (m) => m.prop[k]);
-      const econTot = gainSum + pt("economic");
-      cols.push({ label: "Rent", num: 1, get: (r) => usd(pv(r, "rent")), total: usd(pt("rent")) });
-      if (full) cols.push(
-        { label: "Property costs", num: 1, get: (r) => usd(-pv(r, "costs")), raw: (r) => -pv(r, "costs"), total: usd(-pt("costs")) },
-        { label: "Mortgage interest", num: 1, get: (r) => usd(-pv(r, "interest")), raw: (r) => -pv(r, "interest"), total: usd(-pt("interest")) });
-      cols.push({ label: "Combined result", num: 1, get: (r) => dash(r, h("strong", {}, usd(r.gain + pv(r, "economic")))), raw: (r) => (r.group && !r.isGroup ? null : r.gain + pv(r, "economic")), total: usd(econTot) });
-      if (full) cols.push(
-        { label: "Principal paid", num: 1, get: (r) => usd(pv(r, "principal") + pv(r, "balloon")), total: usd(pt("principal") + pt("balloon")) },
-        { label: "Property net cash", num: 1, get: (r) => usd(pv(r, "netCash")), raw: (r) => pv(r, "netCash"), total: usd(pt("netCash")) });
-    }
     if (MG.pme) {
-      const pe = (r) => (r.prop ? r.prop.economic : 0);
-      const pmT = sum(MG.months, (m) => m.pme.gain), peT = X ? sum(MG.months, (m) => m.prop.economic) : 0;
-      const actT = gainSum + peT;
+      const pmT = sum(MG.months, (m) => m.pme.gain);
       cols.push(
-        { label: X ? "Benchmark + property" : "Benchmark equivalent", num: 1, get: (r) => usd(r.pme.gain + pe(r)), raw: (r) => r.pme.gain + pe(r), total: usd(pmT + peT) },
-        { label: "Difference", num: 1, get: (r) => dash(r, ((r.gain - r.pme.gain) >= 0 ? "+" : "") + usd(r.gain - r.pme.gain)), raw: (r) => (r.group && !r.isGroup ? null : r.gain - r.pme.gain), total: ((actT - pmT - peT) >= 0 ? "+" : "") + usd(actT - pmT - peT) });
+        { label: "Benchmark equivalent", num: 1, get: (r) => usd(r.pme.gain), raw: (r) => r.pme.gain, total: usd(pmT) },
+        { label: "Difference", num: 1, get: (r) => dash(r, ((r.gain - r.pme.gain) >= 0 ? "+" : "") + usd(r.gain - r.pme.gain)), raw: (r) => (r.group && !r.isGroup ? null : r.gain - r.pme.gain), total: ((gainSum - pmT) >= 0 ? "+" : "") + usd(gainSum - pmT) });
     }
     const body = h("div", { class: "bs-dialog-body" },
-      h("div", { class: "bs-dialog-head" }, h("h3", { id: "mg-title" }, `Gain and loss by month, ${P.label}${X ? ` · portfolio + ${MG.propName}` : ""}`), close),
+      h("div", { class: "bs-dialog-head" }, h("h3", { id: "mg-title" }, `Account …965: gain and loss by month, ${P.label}`), close),
       table(cols, rows, { foot: {} }));
     dlg.append(body);
     const foot = body.querySelector("tfoot tr");
     if (foot) cols.forEach((c, i) => { const v = c.total ?? ""; foot.children[i].textContent = v; foot.children[i].classList.toggle("neg", String(v).startsWith("−")); });
     if (MG.groups.length) body.append(h("p", { class: "note" }, `Months marked "combined" share one statement period because the ${MG.groups.map((g) => g.missing.map(fmtDate).join(", ")).join(", ")} account value isn't on file. Their income, margin interest and realized figures are exact; the unrealized change and total are shown on the combined row. Enter the statement value on the Upload page to split them.`));
-    if (MG.months.some((m) => m.estimated || (m.group && m.group.estimated))) body.append(h("p", { class: "note" }, "* The 3/2 wire landed inside this period, so the return is a cash-flow-weighted estimate."));
+    if (MG.months.some((m) => m.estimated || (m.group && m.group.estimated))) body.append(h("p", { class: "note" }, "* A large deposit or withdrawal landed inside this period, so the return is a cash-flow-weighted estimate."));
     if (MG.months.some((m) => m.hi !== monthEnd(m.month))) body.append(h("p", { class: "note" }, "Months marked with a date run only to the latest account value."));
     document.body.append(dlg);
     dlg.showModal();
   }
 
-  /* ================= PERFORMANCE (returns and dollar gains & losses on one page) ================= */
+  /* ---------- the IRA and the Roths (A.schwabAccounts, see lib/schwabaccts.js) ---------- */
+  // One account over a window. Values, deposits, fees and returns come from Advyzon's monthly rows, so a window is covered
+  // only where its ends fall on their edges. Gain = ending value - beginning value - net deposits, already after fees.
+  // Null where not covered: { why }.
+  function otherAccount(S, acc, w, latest) {
+    const ps = acc.periods;
+    if (!ps.length) return { why: "no monthly history from Advyzon yet" };
+    const startOf = (p) => addDaysIso(p.from, -1);
+    const want = w.key === "ITD" ? startOf(ps[0]) : w.key === "YTD" ? `${+w.end.slice(0, 4) - 1}-12-31` : w.start;
+    // A year to date that reaches before the first month on file starts there.
+    const from = w.key === "YTD" && want < startOf(ps[0]) ? startOf(ps[0]) : want;
+    const a = ps.findIndex((p) => Math.abs(dayDiff(startOf(p), from)) <= 3);
+    let b = ps.length - 1;
+    if (w.end < latest) b = ps.findIndex((p) => Math.abs(dayDiff(p.to, w.end)) <= 3);
+    else if (dayDiff(ps[b].to, w.end) > 10) b = -1;
+    if (a < 0 || b < a) return { why: "no month-end values for this period" };
+    const run = ps.slice(a, b + 1), lo = startOf(run[0]), hi = run[run.length - 1].to, inR = (d) => d > lo && d <= hi;
+    const net = sum(run, (p) => p.net), fee = sum(run, (p) => p.fee), end = run[run.length - 1].end, gain = end - run[0].begin - net;
+    const ret = run.every((p) => p.ret != null) ? run.reduce((g, p) => g * (1 + p.ret), 1) - 1 : null;
+    const out = { lo, hi, begin: run[0].begin, end, net, fee, gain, ret, run };
+    const rr = S.realizedRange;
+    if (!rr || addDaysIso(lo, 1) < rr.from) return { ...out, dist: null, realized: null, unrealized: null, split: "sales are on file only from " + (rr ? fmtDate(rr.from) : "a later date") };
+    out.sales = acc.sales.filter((x) => inR(x.closed));
+    out.realized = sum(out.sales, (x) => x.gain);
+    // Plaid has every distribution once connected; Advyzon's files have the capital gain distributions alone.
+    out.full = !!(acc.plaid && acc.plaid.from <= addDaysIso(lo, 35));
+    out.dist = out.full ? sum(acc.plaid.items.filter((x) => inR(x.d)), (x) => x.a) : sum(acc.gainDists.filter((x) => inR(x.date)), (x) => x.amount);
+    out.unrealized = gain - fee - out.dist - out.realized;
+    return out;
+  }
+  function accountsSummary(A, w, P) {
+    const S = A.schwabAccounts || { accounts: [] }, pos = A.positions, latest = A.performance.end;
+    const rows = [{ name: "Trust account …965", lo: P.start, end: P.endValue, ret: P.twr, est: P.estimated, gain: P.totalGain, dist: P.income, full: true, realized: P.realized, unrealized: P.unrealized, fee: P.interest,
+      open: pos ? sum(pos.holdings, (x) => x.gain) : null }];
+    S.accounts.forEach((acc) => {
+      const v = otherAccount(S, acc, w, latest);
+      rows.push({ ...v, acc, name: acc.name.includes(acc.mask) ? acc.name : `${acc.name} …${acc.mask}`, end: v.end ?? (w.end >= latest && acc.open ? acc.open.value : null), open: acc.open ? acc.open.gain : null });
+    });
+    const money = (k) => (r) => usd(r[k]);
+    const cols = [
+      { label: "Account", get: (r) => h("strong", {}, r.name) },
+      { label: "From", num: 1, get: (r) => (r.lo ? fmtDate(addDaysIso(r.lo, 1)) : "—") },
+      { label: "Value", num: 1, get: money("end"), k: "end" },
+      { label: "Return", num: 1, get: (r) => pct(r.ret) + (r.est ? " *" : ""), raw: (r) => r.ret },
+      { label: "Total gain", num: 1, get: (r) => h("strong", {}, usd(r.gain)), raw: (r) => r.gain, k: "gain" },
+      { label: "Distributions", num: 1, get: (r) => usd(r.dist) + (r.dist != null && !r.full ? " †" : ""), k: "dist" },
+      { label: "Realized", num: 1, get: money("realized"), raw: (r) => r.realized, k: "realized" },
+      { label: "Change in unrealized", num: 1, get: (r) => usd(r.unrealized) + (r.unrealized != null && !r.full ? " †" : ""), raw: (r) => r.unrealized, k: "unrealized" },
+      { label: "Margin interest & fees", num: 1, get: money("fee"), raw: (r) => r.fee, k: "fee" },
+      { label: "Open gain now", num: 1, get: money("open"), raw: (r) => r.open, k: "open" },
+    ];
+    const tb = table(cols, rows, { foot: {} }), foot = tb.querySelector("tfoot tr");
+    let partial = false;
+    cols.forEach((c, i) => {
+      const has = c.k ? rows.filter((r) => r[c.k] != null) : [], some = has.length > 0 && has.length < rows.length;
+      if (some) partial = true;
+      const v = i === 0 ? "Total" : has.length ? usd(sum(has, (r) => r[c.k])) + (some ? " ‡" : "") : "";
+      foot.children[i].textContent = v; foot.children[i].classList.toggle("neg", v.startsWith("−"));
+    });
+    const out = [section(`All accounts, ${P.label}`, "Each account over the period picked above, from the date shown. Returns are time-weighted and after fees."), tb];
+    const notes = [];
+    if (partial) notes.push("‡ This total leaves out the accounts showing a dash in its column.");
+    if (S.unlisted) notes.push(`${S.unlisted} more Schwab account${S.unlisted > 1 ? "s" : ""} will show for this sign-in once added to the balance sheet on the Overview.`);
+    else if (!S.accounts.length) notes.push(S.error ? "The IRA and the Roths couldn't be read from Advyzon just now. The site tries again on its own." : "The IRA and the Roths appear here after the first reading from Advyzon, usually within a minute of opening the site.");
+    const why = rows.filter((r) => r.why); if (why.length) notes.push(`${why.map((r) => `${r.name}: ${r.why}`).join("; ")}.`);
+    const split = rows.filter((r) => r.split); if (split.length) notes.push(`${split.map((r) => r.name).join(", ")}: the gain can't be split because ${split[0].split}.`);
+    if (rows.some((r) => r.dist != null && !r.full)) notes.push("† Only capital gain distributions are counted, because Advyzon's files don't list ordinary dividends. Those dividends are inside the change in unrealized until the account is connected through Plaid. The total gain is complete either way.");
+    if (S.readAt && S.accounts.some((a) => a.open)) notes.push(`IRA and Roth figures: Advyzon, through ${fmtDate(S.accounts.map((a) => (a.open ? a.open.asOf : "")).sort().pop())}.`);
+    notes.forEach((t) => out.push(h("p", { class: "note" }, t)));
+    rows.filter((r) => r.run).forEach((r) => out.push(accountDetail(S, r)));
+    return out;
+  }
+  function accountDetail(S, r) {
+    const det = h("details", { class: "lots" }, h("summary", {}, `${r.name}: month by month`));
+    det.append(table([
+      { label: "Month", get: (p) => `${fmtDate(p.from)} – ${fmtDate(p.to)}` },
+      { label: "Begin", num: 1, get: (p) => usd(p.begin) },
+      { label: "Net deposits", num: 1, get: (p) => usd(p.net), raw: (p) => p.net },
+      { label: "Fees", num: 1, get: (p) => usd(p.fee), raw: (p) => p.fee },
+      { label: "Realized", num: 1, get: (p) => (S.realizedRange && p.from >= S.realizedRange.from ? usd(sum(r.acc.sales.filter((x) => x.closed >= p.from && x.closed <= p.to), (x) => x.gain)) : "—") },
+      { label: "Total gain", num: 1, get: (p) => h("strong", {}, usd(p.end - p.begin - p.net)), raw: (p) => p.end - p.begin - p.net },
+      { label: "End", num: 1, get: (p) => usd(p.end) },
+      { label: "Return", num: 1, get: (p) => pct(p.ret), raw: (p) => p.ret },
+    ], r.run));
+    if (r.sales && r.sales.length) {
+      const by = {};
+      r.sales.forEach((x) => { const b = (by[x.symbol] = by[x.symbol] || { s: x.symbol, p: 0, c: 0, g: 0, last: "" }); b.p += x.proceeds; b.c += x.cost; b.g += x.gain; if (x.closed > b.last) b.last = x.closed; });
+      det.append(h("h4", { class: "inc-head" }, "Sales by fund"), table([
+        { label: "Fund", get: (x) => h("strong", {}, x.s) }, { label: "Last sale", num: 1, get: (x) => fmtDate(x.last) },
+        { label: "Proceeds", num: 1, get: (x) => usd(x.p) }, { label: "Cost", num: 1, get: (x) => usd(x.c) },
+        { label: "Realized", num: 1, get: (x) => usd(x.g), raw: (x) => x.g },
+      ], Object.values(by).sort((x, y) => x.g - y.g)));
+    }
+    return det;
+  }
+
+  /* ================= SCHWAB ACCOUNTS (returns and dollar gains & losses on one page) ================= */
   function renderPerformance(root, A) {
     const rerender = () => renderPerformance(root, A);
     const w = pickWindow(A, "perf");
-    if (!w) return unavailable(root, "Performance", A, "perf", rerender);
+    if (!w) return unavailable(root, "Schwab Accounts", A, "perf", rerender);
     const P = perfView(A, w), pos = A.positions;
     const R = realizedView(A, w.start, w.end);
     const long = P.days >= 365;
-    if (gLayer !== "portfolio" && window.BSProps && !window.BSProps.data && !propsRequested) {
-      propsRequested = true;
-      window.BSProps.load().then(() => { if (location.hash.replace("#", "") === "performance" || !location.hash) rerender(); }).catch(() => {});
-    }
-    const s = sheet("Performance", `Account …965, ${fmtDate(addDaysIso(P.start, 1))} through ${fmtDate(P.end)}: percentage returns and dollar gains and losses together. Returns are measured on net equity, after the margin loan, so they include the effect of leverage.`);
+    const s = sheet("Schwab Accounts", `The public market portfolios: the Trust account …965, the IRA and the Roths, ${fmtDate(addDaysIso(P.start, 1))} through ${fmtDate(P.end)}. Total gain = distributions + realized + change in unrealized − margin interest and fees.`);
     s.append(periodBar(A, "perf", rerender));
-    s.append(layerBar(rerender));
+    s.append(...accountsSummary(A, w, P));
+    s.append(section("Account …965 in detail", "Returns are measured on net equity, after the margin loan, so they include the effect of leverage."));
     const inote = inceptionNote(A); if (inote) s.append(inote);
     s.append(kpis([
       { label: `Time-weighted return, ${P.label}`, value: pct(P.twr), sub: long ? `${pct(P.twrAnnualized)} annualized` : `cumulative over ${P.days} days`, lead: true },
@@ -725,26 +767,8 @@
       { label: assetLabel(R.tax), value: usd(Math.abs(R.tax)), sub: R.tax >= 0 ? "estimated tax the realized losses will save" : "estimated tax due on the realized gains" },
       { label: "Change in unrealized", value: usd(P.unrealized), sub: pos ? `open gain today ${usd(sum(pos.holdings, (x) => x.gain))}` : "" },
     ]));
-    const X = propLayer(w.start, w.end);
-    if (X) {
-      const full = gLayer === "full";
-      s.append(section(`Portfolio + ${X.name}, ${P.label}`, full
-        ? "Combined result = portfolio gain + rent − property costs − mortgage interest. Principal is shown separately: it's cash out the door but it pays down the loan, so it isn't a loss. Property net cash is what the building put in or took out of the bank."
-        : "Combined result = portfolio gain + rent received. Choose “+ Rents, costs & mortgage” to net out property costs and the mortgage."));
-      const items = [
-        { label: "Combined result", value: usd(P.totalGain + X.economic), sub: `${fmtDate(addDaysIso(P.start, 1))} – ${fmtDate(P.end)}`, lead: true },
-        { label: "Portfolio gain", value: usd(P.totalGain) },
-        { label: "Rent received", value: usd(X.rent) },
-      ];
-      if (full) items.push(
-        { label: "Property costs", value: usd(-X.costs), sub: "taxes, insurance, repairs, other" },
-        { label: "Mortgage interest", value: usd(-X.interest), sub: X.payment ? `${usd(X.payment)} of payments` : "no mortgage payments in period" },
-        { label: "Principal paid", value: usd(X.principal + X.balloon), sub: "pays down the loan; not a cost" },
-        { label: "Property net cash", value: usd(X.netCash), sub: "rent − costs − mortgage payments" });
-      s.append(kpis(items));
-      if (!X.entries && !X.payment) s.append(h("p", { class: "note" }, `No ${full ? "rent, expenses or mortgage payments" : "rent"} are on file for ${X.name} in this period. Add them on the building's tab.`));
-    }
-
+    const filled = (A.performance.rebuilt || []).filter((v) => v.date >= w.start && v.date <= w.end);
+    if (filled.length) s.append(h("p", { class: "note" }, `No statement value is on file for ${filled.map((v) => fmtDate(v.date)).join(", ")}, so the value was worked out from the holdings, transactions and closing prices. Entering a statement value on the Upload page replaces it.`));
     s.append(h("div", { class: "explain" },
       h("p", {}, h("strong", {}, "Time-weighted "), "measures the strategy itself. It links each month's return and ignores when money went in or out, so it's the number to compare with a benchmark or a manager's target."),
       h("p", {}, h("strong", {}, "Money-weighted "), "measures what your dollars earned. It counts timing: money added before a down month lowers it. When the two differ, timing of deposits and withdrawals is the reason. Periods under a year are shown as-is, not annualized.")));
@@ -818,20 +842,18 @@
         { l: "Borrowing cost", a: P.interest, b: -PR.borrow },
         { l: "Total gain", a: P.totalGain, b: PR.gain, _class: "sum" },
       ];
-      if (X) rows.push({ l: `Combined with ${X.name} (${gLayer === "full" ? "rent, costs, mortgage interest" : "rent"})`, a: P.totalGain + X.economic, b: PR.gain + X.economic, _class: "total" });
       s.append(table([
         { label: "", get: (r) => r.l },
         { label: "Account", num: 1, get: (r) => usd(r.a), raw: (r) => r.a },
         { label: "Benchmark equivalent", num: 1, get: (r) => usd(r.b), raw: (r) => r.b },
         { label: "Difference", num: 1, get: (r) => (r.a - r.b >= 0 ? "+" : "") + usd(r.a - r.b), raw: (r) => r.a - r.b },
       ], rows));
-      s.append(h("p", { class: "note" }, `Net deposits in the period: ${usd(PR.netFlow)}, applied to both on the same dates.${(bmCfg(A).leverage || 1) !== 1 ? ` The benchmark is levered ${bmCfg(A).leverage}× at ${bmCfg(A).borrowRate}%.` : " The benchmark isn't levered; set leverage in the benchmark section above to match the margin."} Benchmark income is estimated from each ETF's distributions; the property layer is identical on both sides.`));
+      s.append(h("p", { class: "note" }, `Net deposits in the period: ${usd(PR.netFlow)}, applied to both on the same dates.${(bmCfg(A).leverage || 1) !== 1 ? ` The benchmark is levered ${bmCfg(A).leverage}× at ${bmCfg(A).borrowRate}%.` : " The benchmark isn't levered; set leverage in the benchmark section above to match the margin."} Benchmark income is estimated from each ETF's distributions.`));
     }
 
     const MG = monthlyGains(A, w.start, w.end);
     if (PR) { MG.pme = PR; MG.months.forEach((m) => { m.pme = PR.between(m.lo, m.hi); }); MG.groups.forEach((g) => { g.pme = PR.between(g.start, g.end); }); }
     MG.months.forEach((m) => { m.cgTax = cgTaxAsset(A, m.lo, m.hi); }); MG.groups.forEach((g) => { g.cgTax = cgTaxAsset(A, g.start, g.end); });
-    if (X) { MG.months.forEach((m) => { m.prop = propLayer(m.lo, m.hi); }); MG.groups.forEach((g) => { g.prop = propLayer(g.start, g.end); }); MG.layer = gLayer; MG.propName = X.name; }
     const mgSec = section("Monthly gain, by source", "Calendar months. Income, margin interest and realized results are exact by date. The change in unrealized gains needs an account value at each month-end.");
     const openBtn = h("button", { type: "button", class: "btn-small" }, "Month-by-month totals");
     mgSec.append(h("div", { class: "toolbar" }, openBtn, h("span", { class: "note inline" }, "Or click any bar.")));
@@ -839,12 +861,6 @@
     const { box, canvas } = chartBox(320);
     s.append(box);
     const showTotals = () => monthlyDialog(MG, P);
-    const propSets = X ? [
-      { label: "Rent", data: MG.months.map((m) => m.prop.rent), backgroundColor: C.gold, stack: "g" },
-      ...(gLayer === "full" ? [
-        { label: "Property costs", data: MG.months.map((m) => -m.prop.costs), backgroundColor: "#7d6aa8", stack: "g" },
-        { label: "Mortgage interest", data: MG.months.map((m) => -m.prop.interest), backgroundColor: "#5b6b85", stack: "g" }] : []),
-    ] : [];
     openBtn.addEventListener("click", showTotals);
     const mrows = MG.months;
     draw(canvas, {
@@ -854,16 +870,14 @@
         { label: "Margin interest", data: mrows.map((m) => m.interest), backgroundColor: C.bronze, stack: "g" },
         { label: "Realized", data: mrows.map((m) => m.realized), backgroundColor: C.red, stack: "g" },
         { label: "Unrealized", data: mrows.map((m) => (m.group ? 0 : m.unrealized)), backgroundColor: C.haze, stack: "g" },
-        ...propSets,
-        ...(PR ? [{ type: "line", label: X ? "Benchmark equivalent + property" : "Benchmark-equivalent gain", data: mrows.map((m) => m.pme.gain + (m.prop ? m.prop.economic : 0)), borderColor: C.navy, backgroundColor: C.navy, pointRadius: 3, borderWidth: 2, stack: "pme", order: -1 }] : []),
+        ...(PR ? [{ type: "line", label: "Benchmark-equivalent gain", data: mrows.map((m) => m.pme.gain), borderColor: C.navy, backgroundColor: C.navy, pointRadius: 3, borderWidth: 2, stack: "pme", order: -1 }] : []),
         ...(MG.groups.length ? [{ label: "Unrealized, months combined", data: mrows.map((m) => (m.group && m.groupLast ? m.group.unrealized : 0)), backgroundColor: "#c9d8ec", borderColor: C.sky, borderWidth: 1, stack: "g" }] : []),
       ] },
       options: { responsive: true, maintainAspectRatio: false, onClick: showTotals, interaction: { mode: "index", intersect: false },
         plugins: { tooltip: { filter: (c) => !!c.raw, callbacks: {
           // Total first, a blank line, then the parts.
-          beforeBody: (items) => { if (!items.length) return []; const m = mrows[items[0].dataIndex]; const pe = m.prop ? m.prop.economic : 0;
-            if (m.group) return [`Total (${m.group.label}): ${usd(m.group.gain)}`].concat(m.prop ? [`Combined with property: ${usd(m.group.gain + m.group.prop.economic)}`] : []).concat([""]);
-            return [m.prop ? `Total: ${usd(m.gain + pe)}` : `Total: ${usd(m.gain)}`].concat(m.prop ? [`Portfolio only: ${usd(m.gain)}`] : []).concat([""]); },
+          beforeBody: (items) => { if (!items.length) return []; const m = mrows[items[0].dataIndex];
+            return [m.group ? `Total (${m.group.label}): ${usd(m.group.gain)}` : `Total: ${usd(m.gain)}`, ""]; },
           label: (c) => `${c.dataset.label}: ${usd(c.raw)}`,
           afterLabel: (c) => { if (c.dataset.label !== "Realized") return ""; const m = mrows[c.dataIndex]; return `   ${assetLabel(m.cgTax)}: ${usd(Math.abs(m.cgTax))}`; },
           afterBody: (items) => { if (!items.length) return []; const m = mrows[items[0].dataIndex];
@@ -900,7 +914,7 @@
     // map foot keys
     const foot = pbp.querySelector("tfoot tr");
     if (foot) { const cells = foot.children; const vals = ["Total", "", usd(P.netContributions), usd(P.income), usd(P.interest), usd(P.realized), usd(sum(pTax)), usd(P.unrealized), usd(P.totalGain), "", pct(P.twr)]; vals.forEach((v, i) => { cells[i].textContent = v; cells[i].classList.toggle("neg", String(v).startsWith("−")); }); }
-    if (P.periods.some((x) => x.flowHeavy) || windowsOf(A).some((x) => x.estimated)) s.append(h("p", { class: "note" }, "* The $1.51M wire on 3/2 landed in the first period (inception to 4/30), so that return is a cash-flow-weighted estimate (Modified Dietz), not statement-to-statement" + (A.inception && A.inception.estimated ? ", and it starts from an estimated 2/28 value" : "") + ". Adding the 3/31 statement value (and the 2/28 value, if missing) on the Upload page makes it exact."));
+    if (P.periods.some((x) => x.flowHeavy) || windowsOf(A).some((x) => x.estimated)) s.append(h("p", { class: "note" }, "* A large deposit or withdrawal landed inside a period with no account value on that day, so that return is a cash-flow-weighted estimate (Modified Dietz), not value-to-value" + (A.inception && A.inception.estimated ? ", and it starts from an estimated 2/28 value" : "") + ". Adding the missing statement values on the Upload page makes it exact."));
 
     if (pos) {
       const sec = section("Current holdings", `From the ${fmtDate(pos.asOf)} positions export. Gross ${usd(pos.gross)}, margin ${usd(-pos.margin)}, net ${usd(pos.net)}.`);
@@ -1343,7 +1357,7 @@
 
   window.BSDash = {
     tabs: [
-      { slug: "performance", name: "Performance" },
+      { slug: "performance", name: "Schwab Accounts" },
       { slug: "income", name: "Income" },
     ],
     // Old tab links (#gains, #tax) land on the merged tabs.
