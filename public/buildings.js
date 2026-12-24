@@ -31,13 +31,13 @@
     if (!keep) root.replaceChildren(page(h("p", { class: "lede" }, "Loading…")));
     const after = () => (location.hash === `#${slug}` ? render(slug, root, true) : null);
     try {
-      await Promise.all([window.BSProps.load(true), window.BSDeals.load(true)]);
       const [{ M, Y1, ctx }, docs, notes] = await Promise.all([window.BSWealthModel.snapshot(true), getJson("/api/docs"), getJson("/api/notes")]);
+      if (!ctx.props) throw new Error("Couldn't load the property data. Refresh the page to try again.");
       if (mine !== seq || location.hash !== `#${slug}`) return; // another tab was opened meanwhile
       const T = window.BSBalance.compute(M), id = ownedId(t, ctx.props), pv = id && M.props.find((p) => p.id === id);
       relabel(t, !!id);
       const b = id ? ctx.props.properties[id].building || {} : {};
-      const s = page(h("p", { class: "lede" }, id ? [ctx.props.properties[id].name, b.address ? `, ${b.address}` : "", ". Everything on file for this building."] : "Not owned yet. Everything here is a plan and isn't counted in today's net worth."));
+      const s = page(h("p", { class: "lede" }, id ? [...[ctx.props.properties[id].name, b.address].filter((x) => x && x !== t.name), "Everything on file for this building."].join(". ") : "Not owned yet. Everything here is a plan and isn't counted in today's net worth."));
       root.replaceChildren(s);
       if (pv && !pv.gross && !pv.opex && !(pv.bank && pv.bank.any)) s.append(h("ul", { class: "ov-warn" }, h("li", {}, "No rent or expenses are on file for this building, so its income, coverage and returns show as zero. Enter them (or pro forma figures) under Building, below.")));
       const E = pv && window.BSWealthModel.estimateFor(M, pv, Y1);
@@ -59,7 +59,9 @@
     } catch (e) { if (e.message !== "signed out" && mine === seq) { console.error(e); root.replaceChildren(page(h("p", { class: "lede" }, e.message))); } }
   }
 
-  window.BSBuildings = { tabs: TABS, render };
+  // The building's own tab, or null for one that is only on the Properties tab.
+  const slugFor = (id, P) => (TABS.find((t) => ownedId(t, P) === id) || {}).slug || null;
+  window.BSBuildings = { tabs: TABS, render, slugFor };
   // The planned label drops off by itself once the building is owned.
   const wait = setInterval(() => { if (!document.querySelector("#tabs a")) return; clearInterval(wait); if (window.BSProps) window.BSProps.load().then((P) => TABS.forEach((t) => relabel(t, !!ownedId(t, P)))).catch(() => {}); }, 400);
 })();

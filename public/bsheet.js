@@ -142,6 +142,14 @@
       out.push({ id: k, key: k, name: r.name, lender: a ? a.institution : null, kind: "interest-only", floating: false, rate, baseRate: rate, secures: entityOf(r.linkedTo), linkedRow: r.linkedTo,
         guessed: false, balance: bal, source: a ? `Plaid ${a.institution} …${a.mask}` : `entered${r.asOf ? ` ${fmtDate(r.asOf)}` : ""}`, escrow: 0, plaid: !!a });
     }
+    // Terms entered on a building for a loan that is already a row here describe one loan: keep the row and its balance, with the schedule.
+    for (const pm of out.filter((d) => String(d.id).startsWith("pm-"))) {
+      const same = out.filter((d) => d.key.startsWith("m:") && d.secures === pm.secures && !["heloc", "margin"].includes((rows[d.key] || {}).type) && Math.abs(d.balance - pm.balance) <= 0.15 * pm.balance);
+      if (same.length !== 1) continue;
+      const m = same[0], rate = m.rate || pm.rate;
+      Object.assign(m, { kind: "amortizing", rate, baseRate: rate, lender: m.lender || pm.lender, payment: pm.payment, next: pm.next, left: pm.left, maturity: pm.maturity, balloon: pm.balloon, merged: pm.key, source: `${m.source}; terms from the building's page` });
+      out.splice(out.indexOf(pm), 1);
+    }
     return out;
   }
 
@@ -170,7 +178,7 @@
       } else if (s.key.startsWith("sys:prop:")) {
         const pv = M.props.find((p) => p.id === s.key.slice(9));
         if (!pv && !s.archived) continue;
-        add({ ...s, value: pv ? pv.value || 0 : 0, basis: pv ? (pv.value ? pv.valueBasis : "no value yet: add a cap rate or value on the Properties tab") : "removed", missing: pv && !pv.value, src: "Properties" });
+        add({ ...s, value: pv ? pv.value || 0 : 0, basis: pv ? (pv.value ? pv.valueBasis : "no value yet: add a cap rate or value on the building's tab") : "removed", missing: pv && !pv.value, src: "Properties" });
       } else if (s.key.startsWith("sys:acct:")) {
         const r0 = stored[s.key] || {};
         const a = r0.plaidAccountId && plaid[r0.plaidAccountId];
@@ -310,7 +318,7 @@
     if (T.removed.length) {
       const d = h("details", { class: "ws-add" }, h("summary", {}, `Removed from the balance sheet (${T.removed.length})`));
       d.append(h("ul", {}, T.removed.map((r) => h("li", {}, `${r.name} `, h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "restore", key: r.key }, "Restored.") }, "Restore")))));
-      d.append(h("p", { class: "note" }, "Removing a property hides it here and on the Properties tab; its ledger, leases and history are kept."));
+      d.append(h("p", { class: "note" }, "Removing a property hides it here and closes its page; its ledger, leases and history are kept."));
       wrap.append(d);
     }
 
@@ -342,7 +350,7 @@
         else vLast = null;
         if (isP) { const a = data.plaid.find((x) => x.id === pSel.value); if (a) { typeSel.value = a.suggestedType; if (!name.value) name.placeholder = `${a.shortName || a.name} …${a.mask}`; } }
         const t = typeOf(typeSel.value);
-        note.textContent = isV ? (vAvail.length ? vistaState() : vistaState() || "Every Vista account VistaBalancer shares is already on the balance sheet.") : !isP && t && data.propertyTypes.includes(t.id) && side === "asset" ? "A building gets its own page on the Properties tab, where you add square footage, rent, expenses, leases and its loan." : "";
+        note.textContent = isV ? (vAvail.length ? vistaState() : vistaState() || "Every Vista account VistaBalancer shares is already on the balance sheet.") : !isP && t && data.propertyTypes.includes(t.id) && side === "asset" ? "A building gets its own page (Other, Properties), where you add square footage, rent, expenses, leases and its loan." : "";
       };
       let vLast = null;
       const save = h("button", { type: "button", class: "btn-small" }, side === "asset" ? "Add asset" : "Add liability");
@@ -403,7 +411,7 @@
         cols.map((c) => { const v = c.get(r); return h("td", { class: [c.num ? "num" : "", c.neg && c.neg(r) ? "neg" : ""].filter(Boolean).join(" ") || null }, v); }),
         h("td", { class: "bs-actions" },
           h("button", { type: "button", class: "link-button dark", onclick: () => toggleEdit(r, tr) }, "Edit"), " ",
-          h("button", { type: "button", class: "link-button danger", onclick: () => { if (confirm(`Remove ${r.name} from the balance sheet?${r.key.startsWith("sys:prop:") ? " It also leaves the Properties tab; its history is kept and you can restore it." : " You can restore it later."}`)) run({ op: "remove", key: r.key }, "Removed. Restore it below the balance sheet."); } }, "Remove")));
+          h("button", { type: "button", class: "link-button danger", onclick: () => { if (confirm(`Remove ${r.name} from the balance sheet?${r.key.startsWith("sys:prop:") ? " Its page closes too; its history is kept and you can restore it." : " You can restore it later."}`)) run({ op: "remove", key: r.key }, "Removed. Restore it below the balance sheet."); } }, "Remove")));
       tr.addEventListener("dragstart", (e) => { dragKey = r.key; tr.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", r.key); } catch {} });
       tr.addEventListener("dragend", () => { tr.classList.remove("dragging"); tb.querySelectorAll(".drop-before").forEach((x) => x.classList.remove("drop-before")); });
       tr.addEventListener("dragover", (e) => { if (!dragKey || dragKey === r.key) return; e.preventDefault(); tb.querySelectorAll(".drop-before").forEach((x) => x.classList.remove("drop-before")); tr.classList.add("drop-before"); });
@@ -452,7 +460,7 @@
         if (canTag && (tag.value || null) !== (r.plaidAccountId || null)) await run({ op: "tag", key: r.key, plaidAccountId: tag.value || null }, "Saved.");
       });
       const hint = r.key === "sys:portfolio" ? "The value comes from the latest positions (Schwab export, or Plaid's holdings once tagged); the Plaid tag also feeds its transactions into performance, income and tax lots."
-        : r.key.startsWith("sys:prop:") ? "Value, rent and loans are on the Properties tab." : r.key.startsWith("sys:loan:") ? "Terms are on the Admin tab; a Plaid tag keeps the balance current." : r.key.startsWith("sys:pm:") ? "Terms are on the Properties tab; a Plaid tag keeps the balance current."
+        : r.key.startsWith("sys:prop:") ? "Value, rent and loans are on the building's own page." : r.key.startsWith("sys:loan:") ? "Terms are on the Admin tab; a Plaid tag keeps the balance current." : r.key.startsWith("sys:pm:") ? "Terms are on the building's own page; a Plaid tag keeps the balance current."
         : isManual && side === "asset" && (canVista || r.vistaAccountId) ? `Tag a Vista account, a Plaid account, or both. With both, the row uses Vista's value and checks it against Plaid's on every read; Plaid takes over if VistaBalancer falls more than a few days behind, and either one carries the row alone if the other goes away.${r.pair && r.pair.isPortfolio ? " This Plaid account is the one the Performance, Income and Tax Plan tabs are built from." : ""}`
         : implied ? "This loan comes from the margin balance on the positions export. Leave the rate blank to use the Fed Funds upper bound + 0.75%. The Cash Flow tab's change in floating rates is added on top." : "";
       const ed = h("tr", { class: "bs-edit" }, h("td", { colspan: String(cols.length + 3) }, h("div", { class: "bs-form" },

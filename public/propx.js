@@ -1,4 +1,4 @@
-// Properties tab, part two: profile and use mix, tagged bank accounts, tenants found from deposits,
+// Building pages, part two: profile and use mix, tagged bank accounts, tenants found from deposits,
 // the To review list, leases read by AI with the lease exhibit, loans from Plaid, and the property metrics.
 // Also the lease uploader shared with the AI Assistant page, and the alerts shown on the Overview.
 (function () {
@@ -144,15 +144,14 @@
     for (const id of data.order || Object.keys(data.properties)) {
       const p = data.properties[id];
       if (!p || p.status !== "active") continue;
-      const go = () => { if (window.BSProps) window.BSProps.current = id; location.hash = "#properties"; };
-      const rv = (p.review || []).length;
-      if (rv) out.push({ level: "warn", text: `${p.name}: ${rv} transaction${rv === 1 ? "" : "s"} to review`, go });
-      const sg = (p.tenants || []).filter((t) => t.status === "suggested").length;
-      if (sg) out.push({ level: "info", text: `${p.name}: ${sg} possible tenant${sg === 1 ? "" : "s"} found in the deposits — confirm`, go });
+      const go = () => { if (!window.BSProps) return; window.BSProps.current = id; location.hash = window.BSProps.href(id); };
+      // Everything that only needs confirming goes on one line per building.
+      const n = (k, one, many) => (k ? `${k} ${k === 1 ? one : many}` : null), rv = (p.review || []).length, moved = (p.suggestAccounts || []).length;
+      const todo = [n(rv, "transaction to review", "transactions to review"), n((p.tenants || []).filter((t) => t.status === "suggested").length, "possible tenant to confirm", "possible tenants to confirm"),
+        n(moved, "more bank account that may be this building's", "more bank accounts that may be this building's"), n((p.accountsAuto || []).length, "bank account tagged automatically to confirm", "bank accounts tagged automatically to confirm")].filter(Boolean);
+      if (todo.length) out.push({ level: rv || moved ? "warn" : "info", text: `${p.name}: ${todo.join(", ")}`, go });
       for (const m of missedRent(p, d)) out.push({ level: "bad", text: `${p.name}: ${m.tenant.name} rent ${m.collected ? `short (${usd(m.collected)} of ${usd(m.expected)})` : `not received (${usd(m.expected)} expected)`} this month`, go });
       for (const c of criticalDates(p, 365, d)) out.push({ level: c.date <= addDays(d, 90) ? "warn" : "info", date: c.date, text: `${p.name}: ${c.kind}, ${c.who}, ${fmtDate(c.date)}`, go });
-      if ((p.suggestAccounts || []).length) out.push({ level: "warn", text: `${p.name}: ${p.suggestAccounts.length} connected bank account${p.suggestAccounts.length === 1 ? "" : "s"} may belong to this building. Check under Bank accounts`, go });
-      if ((p.accountsAuto || []).length) out.push({ level: "info", text: `${p.name}: ${p.accountsAuto.length} bank account${p.accountsAuto.length === 1 ? " was" : "s were"} tagged automatically — confirm`, go });
     }
     return out;
   }
@@ -163,8 +162,7 @@
     const wrap = h("div");
     const uses = (window.BSBalance && window.BSBalance.data && window.BSBalance.data.uses) || [];
     const cats = PD.categories;
-    const snapBox = h("div");
-    wrap.append(attentionStrip(p) || "", metricsSection(p, pid, snapBox), profileSection(p, run, uses), accountsSection(p, run), tenantsSection(p, run), reviewSection(p, pid, run, PD),
+    wrap.append(attentionStrip(p) || "", metricsSection(p, pid), profileSection(p, run, uses), accountsSection(p, run), tenantsSection(p, run), reviewSection(p, pid, run, PD),
       leasesSection(p, pid, run, uses), loansSection(p, pid), taxSection(p, run, pid));
     return wrap;
   }
@@ -301,6 +299,12 @@
     out.any = rows.length > 0 || out.open.n > 0;
     return out;
   }
+  // The recognized items waiting between two dates (after `lo`, through `hi`), without capital work.
+  function recognized(p, lo, hi) {
+    const o = { rent: 0, costs: 0, n: 0 };
+    for (const r of p.review || []) if (r.recognized && r.date > lo && r.date <= hi && !CAPITAL.has(r.suggested.category)) { o[r.amount > 0 ? "rent" : "costs"] += Math.abs(r.amount); o.n++; }
+    return o;
+  }
   const openText = (k) => `Not counted yet: ${usd(k.open.in)} of deposits and ${usd(k.open.out)} of payments the site couldn't identify, over the last 12 months. Pick a category for each under To review, below, and the figures update.`;
   // Fills what the bank can't show with an assumption, so the building's figures read as a full year. Every filled figure is
   // marked * and listed with what was assumed; an amount entered in p.estimates replaces the assumption. The Cash Flow forecast uses them too.
@@ -317,13 +321,17 @@
     const usual = med(paid.map(rentIn)), odd = full.filter((m) => rentIn(m) > 1.8 * usual || rentIn(m) < 0.55 * usual);
     // Where most months are alike, an odd one is smoothed. Where rent comes unevenly all year, it's counted as it came.
     const steady = odd.length <= 3;
+    // The 12 months are 11 full ones, this month so far, and the end of the same month a year ago. Those two parts make up
+    // one month, so only what they lack together is filled in.
+    const tail = lastMonths(13)[0], tailIn = rentIn(tail);
     for (const m of full.concat([cur])) {
       const got = rentIn(m), key = `rent:${m}`, own = entered(key), partial = m === cur;
-      const fill = steady && (partial ? got < usual : odd.includes(m));
+      const fill = steady && (partial ? got + tailIn < usual : odd.includes(m));
       if (own == null && !fill) continue;
-      const use = own != null ? own : usual;
+      const use = own != null ? own : partial ? usual - tailIn : usual;
+      if (partial && own != null && tailIn > 0) rows.push({ date: `${tail}-28`, category: "Rent", amount: -tailIn, income: true, capital: false, est: false }); // a full figure for this month replaces both parts
       rows.push({ date: `${m}-01`, category: "Rent", amount: use - got, income: true, capital: false, est: own == null });
-      notes.push({ key, label: `Rent, ${ymLabel(m)}`, used: use, bank: got, own: own != null, why: own != null ? "Entered by hand" : `Assumed to be a usual month. ${partial ? "The month isn't over." : got > usual ? "The rest is assumed to be back rent, a security deposit or other money that isn't this month's rent." : "The missing rent is assumed to be late or paid elsewhere, not a vacancy."}` });
+      notes.push({ key, label: `Rent, ${ymLabel(m)}`, used: use, bank: got, own: own != null, why: own != null ? "Entered by hand" : `Assumed to be a usual month. ${partial ? `The month isn't over.${tailIn > 0 ? ` The ${usd(tailIn)} from the end of ${ymLabel(tail)} is already in the 12 months, so it's taken off.` : ""}` : got > usual ? "The rest is assumed to be back rent, a security deposit or other money that isn't this month's rent." : "The missing rent is assumed to be late or paid elsewhere, not a vacancy."}` });
     }
     const open = (p.review || []).filter((r) => !r.recognized && r.amount < 0 && !r.leave && !/income tax/.test(r.suggested.reason) && r.date > addMonths(d, -12) && r.date <= d);
     const small = open.filter((r) => -r.amount < BIG_ONE_OFF), large = open.filter((r) => -r.amount >= BIG_ONE_OFF), smallSum = sum(small, (r) => -r.amount), ownCosts = entered("openCosts");
@@ -636,8 +644,9 @@
   }
 
   /* ---------- metrics ---------- */
-  function metricsSection(p, pid, holder) {
-    const sec = section("Property metrics");
+  // What the "value and returns" table above this doesn't have: occupancy, lease terms and returns on the cash put in.
+  function metricsSection(p, pid) {
+    const sec = section("Occupancy, leases and returns on cash");
     const body = h("div", {}, h("p", { class: "note" }, "Working out the metrics…"));
     sec.append(body);
     if (!window.BSWealthModel || !window.BSWealthModel.snapshot) { body.replaceChildren(h("p", { class: "note" }, "Open the Overview once to load the metrics.")); return sec; }
@@ -663,7 +672,7 @@
       const noi = E ? E.noi : pv.noi, both = S.noi || S.ds;
       const annualizedNoi = contractAnnual ? contractAnnual + Math.max(income12 - rentAll12, 0) - opex12 : null;
       const debt = sum(debts, (x) => x.balance);
-      const ds = E ? E.ds : c.interest + c.principal, dsWhat = E ? E.debtWhat : ds && !c.principal ? "interest only" : "debt service"; // without payment terms, principal isn't in it
+      const ds = E ? E.ds : c.interest + c.principal;
       const V = pv.value;
       const equityNow = V != null ? V - debt : null;
       const eqIn = pr.equityInvested || null;
@@ -681,46 +690,20 @@
       const ledgerSince = since ? window.BSProps.between(pid, since, d) : null;
       const monthsHeld = since ? Math.max(0, yearsBetween(since, d) * 12) : 0;
       const dist = ledgerSince ? ledgerSince.rent - ledgerSince.costs - (ds / 12) * monthsHeld : null;
-      const floating = debts.some((x) => x.floating);
-      const maturity = debts.map((x) => x.maturity).filter(Boolean).sort()[0];
       body.replaceChildren(
-        kpis([
-          { label: "Value", value: usd(V), sub: pv.valueBasis, lead: true },
-          { label: "Net operating income", value: usd(noi) + S.noi, sub: E ? (S.noi ? "last 12 months, * estimated" : "last 12 months") : pv.src === "proforma" ? "pro forma" : "last 12 months" },
-          { label: "Occupancy", value: rentable && leasedSf ? pct(leasedSf / rentable) : "—", sub: rentable ? `${num(leasedSf)} of ${num(rentable)} SF leased` : "add rentable SF and leases" },
-          { label: "DSCR", value: ds ? `${(noi / ds).toFixed(2)}×${both}` : "—", sub: ds ? `${usd(ds)}${S.ds} ${dsWhat}, next 12 months` : "no debt" },
-          { label: "WALT", value: walt != null ? `${walt.toFixed(1)} yrs` : "—", sub: "rent-weighted lease term left" },
-        ]),
-        h("h4", { class: "inc-head" }, "Performance"),
         mtable([
-          ["Physical occupancy", rentable && leasedSf ? pct(leasedSf / rentable) : "—", "leased SF ÷ rentable SF (leases in force)"],
+          ["Physical occupancy", rentable && leasedSf ? pct(leasedSf / rentable) : "—", rentable ? `${num(leasedSf)} of ${num(rentable)} SF leased` : "add rentable SF and leases"],
           ["Economic occupancy", expected12 ? pct(collected12 / expected12) : "—", "rent collected ÷ rent due, last 12 full months"],
           ["Rent per SF per year", leasedSf ? `$${(curAnnual / leasedSf).toFixed(2)}` : "—", "leases in force"],
           ...Object.entries(byUse).map(([u, b]) => [`  ${u}`, b.sf ? `$${(b.a / b.sf).toFixed(2)} / SF` : "—", `${num(b.sf)} SF`]),
-          ["NOI, last 12 months", usd(noi) + S.noi, E ? "bank, with gaps estimated" : pv.src === "proforma" ? "pro forma until a year of rent is on file" : "ledger"],
           ["NOI, annualized at today's rents", usd(annualizedNoi), "contract rent now × 12 + other income − last 12 months' expenses"],
-          ["Operating expense ratio", income12 ? pct(opex12 / income12) : "—", "expenses ÷ income, last 12 months"],
           ["Operating expenses per SF", rentable ? `$${(opex12 / rentable).toFixed(2)}` : "—", "last 12 months ÷ rentable SF"],
-          ["WALT", walt != null ? `${walt.toFixed(1)} years` : "—", waltSf != null ? `${waltSf.toFixed(1)} years weighted by SF` : ""],
+          ["Average lease term left (WALT)", walt != null ? `${walt.toFixed(1)} years` : "—", waltSf != null ? `weighted by rent; ${waltSf.toFixed(1)} years weighted by SF` : "weighted by rent"],
           ["Largest tenant", top && contractAnnual ? `${pct(top.a / contractAnnual)} of rent` : "—", top ? top.name : ""],
-        ]),
-        h("h4", { class: "inc-head" }, "Debt"),
-        mtable([
-          ["Loan balance", usd(debt), debts.map((x) => x.name).join(", ") || "none linked"],
-          ["Loan to value", V && debt ? pct(debt / V) : "—", ""],
-          ["DSCR", ds ? `${(noi / ds).toFixed(2)}×${both}` : "—", `NOI ÷ ${dsWhat}; lenders usually want 1.25×+`],
-          ["Debt yield", debt ? pct(noi / debt, 2) + S.noi : "—", "NOI ÷ loan balance; lenders look for 8–10%+"],
-          ["Rate type", debts.length ? (floating ? "Floating" : "Fixed") : "—", debts.map((x) => `${x.rate != null ? x.rate.toFixed(2) : "?"}%`).join(", ")],
-          ["Maturity / reset", maturity ? fmtDate(maturity) : pr.rateResetDate ? fmtDate(pr.rateResetDate) : "—", maturity ? `${Math.round(yearsBetween(d, maturity) * 10) / 10} years away` : ""],
-          ["Covenants", pr.covenants || "—", "entered below"],
-        ]),
-        h("h4", { class: "inc-head" }, "Returns"),
-        mtable([
-          ["Cap rate on value", V ? pct(noi / V, 2) + S.noi : "—", pv.cap ? `market rate ${(pv.cap * 100).toFixed(2)}%` : ""],
-          ["Cash flow after debt service", usd(cfAfter) + both, `NOI − ${dsWhat}, next 12 months`],
-          ["Cash-on-cash return", eqIn ? pct(cfAfter / eqIn) + both : equityNow > 0 ? pct(cfAfter / equityNow) + both : "—", eqIn ? "on equity invested" : "on today's equity (enter equity invested above for cash put in)"],
-          ["Equity multiple", eqIn && equityNow != null ? `${((equityNow + (dist || 0)) / eqIn).toFixed(2)}×` : "—", eqIn ? `(today's equity ${usd(equityNow)} + cash out since purchase ${usd(dist)}) ÷ ${usd(eqIn)} put in` : "enter equity invested above"],
-          ["Purchase price", usd((p.building || {}).purchasePrice), (p.building || {}).purchaseDate ? fmtDate(p.building.purchaseDate) : "add it in Building details"],
+          ["Cash-on-cash return", eqIn ? pct(cfAfter / eqIn) + both : "—", eqIn ? `cash flow after debt service ÷ ${usd(eqIn)} put in` : "enter equity invested under Profile, below"],
+          ["Equity multiple", eqIn && equityNow != null ? `${((equityNow + (dist || 0)) / eqIn).toFixed(2)}×` : "—", eqIn ? `(today's equity ${usd(equityNow)} + cash out since purchase ${usd(dist)}) ÷ ${usd(eqIn)} put in` : "enter equity invested under Profile, below"],
+          ...(pr.covenants ? [["Loan covenants", pr.covenants, ""]] : []),
+          ...(!debts.some((x) => x.maturity) && pr.rateResetDate ? [["Loan rate resets", fmtDate(pr.rateResetDate), ""]] : []),
           ["Capital improvements to date", usd(((p.building || {}).improvements || 0) + sum((p.entries || []).filter((e) => e.category === "Capital improvements"), (e) => e.amount)), "entered + ledger"],
         ]));
     }).catch((e) => body.replaceChildren(h("p", { class: "note" }, e.message)));
@@ -766,7 +749,7 @@
       h("div", { class: "ws-row" }, field("Cost segregation", f.costSeg), field("1031 exchange history", f.exchange1031)),
       h("h4", { class: "inc-head" }, "Reserves and leasing costs"),
       h("div", { class: "ws-row" }, field("Capex reserve balance $", f.capexReserve)),
-      years.length ? table([{ label: "Year", get: (y) => y }, { label: "Capital improvements (ledger)", num: 1, get: (y) => usd(T("Capital improvements", y)) }, { label: "Tenant improvements (ledger)", num: 1, get: (y) => usd(T("Tenant improvements", y)) }, { label: "Leasing commissions (ledger)", num: 1, get: (y) => usd(T("Leasing commissions", y)) }], years) : null,
+      years.length ? table([{ label: "Year", get: (y) => y }, { label: "Capital improvements (ledger)", num: 1, get: (y) => usd(T("Capital improvements", y)) }, { label: "Tenant improvements (ledger)", num: 1, get: (y) => usd(T("Tenant improvements", y)) }, { label: "Leasing commissions (ledger)", num: 1, get: (y) => usd(T("Leasing commissions", y)) }], years) : "",
       h("p", { class: "note" }, "Amounts paid outside the tagged accounts can be entered by year:"), resRows,
       h("div", { class: "ws-row-btns" }, h("button", { type: "button", class: "link-button dark", onclick: () => addRes({ year: new Date().getFullYear() }) }, "+ Add a year"), save));
     sec.append(d);
@@ -876,5 +859,5 @@
     return box;
   }
 
-  window.BSPropX = { bank, estimate, bankSection, openText, sections, alerts, leaseUploader, criticalDates, missedRent, leaseRentOn };
+  window.BSPropX = { bank, recognized, estimate, bankSection, openText, sections, alerts, leaseUploader, criticalDates, missedRent, leaseRentOn };
 })();
