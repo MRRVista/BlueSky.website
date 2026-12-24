@@ -21,7 +21,7 @@
       else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v === true ? "" : v);
     }
-    for (const k of kids.flat()) if (k != null && k !== false) n.append(k.nodeType ? k : document.createTextNode(String(k)));
+    for (const k of kids.flat(Infinity)) if (k != null && k !== false) n.append(k.nodeType ? k : document.createTextNode(String(k)));
     return n;
   };
   const sheet = (title, lede) => h("article", { class: "sheet dash ws inp" }, h("h2", {}, title), lede ? h("p", { class: "lede" }, lede) : null);
@@ -75,50 +75,154 @@
   const propsData = () => (window.BSProps ? window.BSProps.load(true) : api("/api/properties"));
 
   /* ======================= INPUTS ======================= */
-  let propSel = null;
+  let propSel = null, inpSeq = 0;
+  const NAV = ["Still needed", "Accounts", "Properties", "Loans & rates", "Taxes", "Tax law", "Forecast", "Change log"];
+  const onInputs = () => /^#inputs\b/.test(location.hash || "");
+  const link = (label, onclick, cls = "link-button dark") => h("button", { type: "button", class: cls, onclick }, label);
+  const goTo = (label, hash) => h("a", { href: hash, class: "dark-link" }, label);
+  // What the site is using right now, worked out the same way every other tab does it: the balance sheet, each building's
+  // year, every loan and the Tax Plan. Nothing here is stored; a figure is always changed where it lives.
+  async function siteNow() {
+    const { M, Y1, ctx } = await window.BSWealthModel.snapshot(true);
+    if (!ctx.balance || !ctx.props) throw new Error("The balance sheet or the buildings didn't load.");
+    const T = window.BSBalance.compute(M), figures = await window.BSWealthModel.yearFigures().catch(() => ({}));
+    const X = await api(`/api/inputs?view=tax&annualize=1&buildings=${encodeURIComponent(JSON.stringify(figures))}`).catch(() => null);
+    return { M, Y1, T, X, B: ctx.balance, D: ctx.props, L: ctx.loans };
+  }
   async function renderInputs(root) {
-    root.replaceChildren(sheet("Inputs", "Loading…"));
-    let D, L;
-    try { [, D, L] = await Promise.all([load(true), propsData(), api("/api/loans").catch(() => null)]); }
-    catch (e) { root.replaceChildren(sheet("Inputs", e.message)); return; }
-    const I = S.inputs;
-    const s = sheet("Inputs", "Every assumption the site uses, in one place: accounts, property values and loans, rents and expenses, depreciation, interest rates and tax rules. Changes save for both of you and show up on every tab.");
-    s.append(h("p", { class: "note" }, I.updatedAt ? `Last change by ${who(I.updatedBy)}, ${fmtWhen(I.updatedAt)}.` : ""));
-    const nav = h("div", { class: "periodbar inp-nav" }, ["Accounts", "Properties", "Loans & rates", "Taxes", "Tax law", "Change log"].map((t) => h("a", { class: "pb", href: `#inputs`, onclick: (e) => { e.preventDefault(); const el = s.querySelector(`[data-sec="${t}"]`); if (el) el.scrollIntoView({ behavior: "smooth" }); } }, t)));
-    s.append(nav);
-    s.append(accountsSection(root, I));
-    s.append(await propertiesSection(root, D, I, L));
-    s.append(loansSection(root, L, D));
-    s.append(taxSection(root, I));
-    s.append(paramsSection(root));
-    const lg = h("details", { class: "lots", "data-sec": "Change log" }, h("summary", {}, `Change log (${(I.log || []).length})`),
-      table([{ label: "When", get: (r) => fmtWhen(r.at) }, { label: "Who", get: (r) => who(r.by) }, { label: "Change", get: (r) => r.change }], (I.log || []).slice(0, 200)));
-    s.append(lg);
+    const mine = ++inpSeq, redraw = root.firstChild && root.firstChild.dataset && root.firstChild.dataset.page === "inputs";
+    if (!redraw) root.replaceChildren(sheet("Inputs", "Loading…")); // after a save the page stays put until the new one is ready
+    let D, L, N = null;
+    try {
+      [, N] = await Promise.all([load(true), siteNow().catch((e) => { if (e.message === "signed out") throw e; console.error("inputs", e); return null; })]);
+      if (N) ({ D, L } = N); else [D, L] = await Promise.all([propsData(), api("/api/loans").catch(() => null)]);
+    } catch (e) { if (mine === inpSeq) root.replaceChildren(sheet("Inputs", e.message)); return; }
+    if (mine !== inpSeq || !onInputs()) return;
+    const I = S.inputs, log = changeLog(I, N);
+    const s = sheet("Inputs", "Every assumption the site uses, in one place: accounts, property values and loans, rents and expenses, depreciation, interest rates and tax rules. Changes save for both of you and show up on every tab. * means estimated or assumed: nobody has confirmed it.");
+    s.dataset.page = "inputs";
+    s.append(h("p", { class: "note" }, log.length ? `Last change by ${who(log[0].by)}, ${fmtWhen(log[0].at)}.` : ""));
+    if (!N) s.append(h("p", { class: "ov-warn", style: "padding:0.6rem 1rem" }, "Some of the site's live figures didn't load, so this page shows only what was typed here. Refresh to try again."));
+    const jump = (t) => { const el = s.querySelector(`[data-sec="${t}"]`); if (el) { if (el.tagName === "DETAILS") el.open = true; el.scrollIntoView({ behavior: "smooth" }); } };
+    s.append(h("div", { class: "periodbar inp-nav" }, NAV.filter((t) => N || (t !== "Still needed" && t !== "Forecast")).map((t) => h("a", { class: "pb", href: `#inputs`, onclick: (e) => { e.preventDefault(); jump(t); } }, t))));
+    const parts = [N && neededSection(root, I, N, jump), accountsSection(root, I, N), await propertiesSection(root, D, I, L, N), loansSection(root, L, D, N), taxSection(root, I, N), paramsSection(root), N && forecastSection(N)];
+    if (mine !== inpSeq || !onInputs()) return;
+    parts.forEach((x) => x && s.append(x));
+    s.append(h("details", { class: "lots", "data-sec": "Change log" }, h("summary", {}, `Change log (${log.length})`),
+      table([{ label: "When", get: (r) => fmtWhen(r.at) }, { label: "Who", get: (r) => who(r.by) }, { label: "Where", get: (r) => r.where }, { label: "Change", get: (r) => r.change }], log)));
+    const said = redraw && root.querySelector(".ws-toast.ok"); // keep "Saved." on screen through the redraw
+    if (said) s.prepend(said);
     root.replaceChildren(s);
+  }
+  // Changes saved here, on the balance sheet and on each building, newest first.
+  function changeLog(I, N) {
+    const out = (I.log || []).map((r) => ({ ...r, where: "Inputs" }));
+    if (N) {
+      out.push(...(N.B.balance.log || []).map((r) => ({ ...r, where: "Balance sheet" })));
+      for (const p of Object.values(N.D.properties)) out.push(...(p.log || []).filter((r) => !/Inputs page|Inputs seed|Valuation tab|Tax details from a file|on the Overview|balance sheet/.test(r.change || "")).map((r) => ({ ...r, where: p.name })));
+    }
+    return out.filter((r) => r.at).sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 200);
+  }
+  // Saves one change to the balance sheet, where accounts and loans live.
+  async function saveBalance(root, body, msg) {
+    try {
+      await api("/api/balance", { ...body, version: window.BSBalance.data.balance.version });
+      window.dispatchEvent(new CustomEvent("bs:data-changed", { detail: ["inputs"] }));
+      toast(root.firstChild, msg); renderInputs(root);
+    } catch (e) { if (e.data) window.BSBalance.load(true).catch(() => {}); toast(root.firstChild, e.message, "err"); }
+  }
+  const noRate = (r) => !(r.rate > 0) && r.value > 0 && r.type !== "cc"; // a card paid off each month costs no interest
+
+  /* ----- still needed ----- */
+  function neededSection(root, I, N, jump) {
+    const { M, T, B, D, X } = N, out = [], add = (text, label, go) => out.push(h("li", {}, text, " ", typeof go === "string" ? goTo(label, go) : link(label, go)));
+    B.items.filter((i) => i.needsLogin).forEach((i) => add(`${i.institution}'s bank sign-in has expired, so its figures have stopped updating.`, "Fix it", () => jump("Accounts")));
+    T.liabs.filter(noRate).forEach((r) => add(`${r.name} (${usd(r.value)}) has no interest rate, so it counts as 0%* everywhere.`, "Enter the rate", () => jump("Loans & rates")));
+    const ready = B.plaid.filter((a) => !a.row && !a.dismissed).length;
+    if (ready) add(`${ready} connected account${ready === 1 ? " isn't" : "s aren't"} on the balance sheet, so net worth leaves ${ready === 1 ? "it" : "them"} out.`, "Add or dismiss", () => jump("Accounts"));
+    if (!I.taxConfirmedAt) add(`Nobody has confirmed the tax profile. The Tax Plan uses ${I.tax.filingStatus === "mfj" ? "married filing jointly" : "single"}*, and Jen ${I.tax.reps ? "qualifying" : "not qualifying"} as a real estate professional*.`, "Check and save it", () => jump("Taxes"));
+    const open = (pid) => () => { propSel = pid; renderInputs(root).then(() => { const el = root.querySelector('[data-sec="Properties"]'); if (el) el.scrollIntoView({ behavior: "smooth" }); }); };
+    for (const pv of M.props) {
+      const dep = depOf(I, D, pv.id), miss = [];
+      if (!pv.value) miss.push("a value");
+      if (!dep.cost) miss.push("a purchase price or cost basis (no depreciation is taken without one)");
+      else { if (!dep.from) miss.push("the date it was placed in service"); if (dep.schedule && !dep.landKnown) miss.push("the land cost (it lowers the gain when sold)"); }
+      if (miss.length) add(`${pv.name} needs ${miss.join(", ")}.`, "Enter it", open(pv.id));
+      const E = window.BSWealthModel.cardFigures(M, pv, N.Y1).E, est = E ? E.notes.filter((n) => !n.own).length : 0;
+      if (est) add(`${pv.name} has ${est} estimated figure${est === 1 ? "" : "s"}* in its rent, expenses or loan.`, "See what was assumed", window.BSProps.href(pv.id));
+      else if (!E && pv.src === "proforma") add(`${pv.name}'s rent and expenses are the pro forma*, not the last 12 months.`, `Open ${pv.name}`, window.BSProps.href(pv.id));
+    }
+    for (const x of M.homes) {
+      const pi = I.properties[x.id] || {}, miss = [];
+      if (!((pi.expenses || {}).propertyTax > 0)) miss.push("its property tax (deductible on the Tax Plan)");
+      if (!((pi.depreciation || {}).costBasis > 0 || x.b.purchasePrice > 0)) miss.push("its cost basis");
+      if (miss.length) add(`${x.name} needs ${miss.join(" and ")}.`, "Enter it", open(x.id));
+    }
+    if (X && X.income.cashDiv > 0 && !I.tax.rocPct && !I.tax.cashDivQualifiedPct) add("All of the portfolio's cash dividends are taxed as ordinary income*. The 1099 will say what share is qualified or return of capital.", "Set the shares", () => jump("Taxes"));
+    if (!I.tax.birthYear && T.assets.some((a) => a.typeInfo.group === "Retirement")) add("Jen's birth year isn't on file, so the Tax Plan can't say when IRA withdrawals must start.", "Enter it", () => jump("Taxes"));
+    const wrap = h("div", { "data-sec": "Still needed" }, section("Still needed", out.length ? "Figures the site is missing or is assuming. Each one drops off this list once it's entered." : null));
+    wrap.append(out.length ? h("ul", { class: "ov-warn" }, out) : h("p", { class: "note" }, "Nothing. Every figure below has been entered or comes from a connected account."));
+    return wrap;
   }
 
   /* ----- accounts + Plaid ----- */
-  function accountsSection(root, I) {
+  const nextTo = (input, btn) => h("span", { class: "inp-edit" }, input, btn);
+  function accountsSection(root, I, N) {
     const wrap = h("div", { "data-sec": "Accounts" });
-    wrap.append(section("Accounts", "Accounts the tax plan reads (IRAs and others outside …965). They also show on the Overview's balance sheet, where each can be tagged to a Plaid account. IRA balances aren't taxed until withdrawn."));
-    const rows = I.accounts.map((a) => ({ ...a }));
-    const T = ["ira", "IRA"], types = [T, ["roth", "Roth IRA"], ["taxable", "Taxable brokerage"], ["bank", "Bank"], ["other", "Other"]];
-    const tbl = h("table", { class: "grid dgrid" });
-    tbl.append(h("thead", {}, h("tr", {}, ["Account", "Type", "Institution", "Owner", "Value", "As of", "Source", ""].map((c, i) => h("th", { class: i === 4 ? "num" : null }, c)))));
-    const tb = h("tbody");
-    const rowEl = (a) => {
-      const n = txtIn(a.name), t = sel(types, a.type), ins = txtIn(a.institution), ow = txtIn(a.owner), v = numIn(a.value, "0.01"), d = dateIn(a.asOf);
-      const saveBtn = h("button", { class: "btn-small", type: "button", onclick: async () => {
-        try { await save("account", { account: { ...a, name: n.value, type: t.value, institution: ins.value, owner: ow.value, value: v.value, asOf: d.value } }); toast(root.firstChild, "Saved."); renderInputs(root); }
-        catch (e) { toast(root.firstChild, e.message, "err"); } } }, a.id ? "Save" : "Add");
-      const del = a.id ? h("button", { class: "link-button danger", type: "button", onclick: async () => { if (!confirm(`Remove ${a.name}?`)) return; try { await save("deleteAccount", { id: a.id }); renderInputs(root); } catch (e) { toast(root.firstChild, e.message, "err"); } } }, "Remove") : null;
-      return h("tr", {}, h("td", {}, n), h("td", {}, t), h("td", {}, ins), h("td", {}, ow), h("td", { class: "num" }, v), h("td", {}, d), h("td", {}, a.source === "plaid" ? "Plaid" : a.id ? "Manual" : ""), h("td", {}, saveBtn, " ", del));
+    if (!N) { wrap.append(section("Accounts", "The accounts on the balance sheet couldn't be loaded.")); wrap.append(plaidPanel(root, I)); return wrap; }
+    const { M, T, B, D } = N, today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+    wrap.append(section("Accounts", "Every account on the Overview's balance sheet, with where its value comes from. Connected accounts update by themselves; the ones entered by hand can be changed here. The Tax Plan taxes what an account pays out, not its balance, and IRA withdrawals are entered under Taxes."));
+    const feeds = {}; // bank account -> the building whose rent and expenses it supplies
+    for (const p of Object.values(D.properties)) if (p.status === "active") (p.accounts || []).forEach((id) => { (feeds[id] = feeds[id] || []).push(p.name); });
+    const feedText = (id) => (feeds[id] ? `Feeds ${feeds[id].join(" and ")}'s rent and expenses` : null);
+    const income = Object.fromEntries((M.income.accounts || []).concat(M.income.sheltered).map((p) => [p.id, p]));
+    const incomeOf = (r) => {
+      const mask = String((r.plaidAcct || r.vistaAcct || {}).mask || "");
+      if (r.key === "sys:portfolio" || /965$/.test(mask)) return income.portfolio;
+      return income[`acct:${r.plaidAccountId}`] || income[`acct:${r.key}`] || Object.values(income).find((p) => p.id !== "portfolio" && p.name === r.name);
     };
-    rows.forEach((a) => tb.append(rowEl(a)));
-    tb.append(rowEl({ name: "", type: "taxable", institution: "Schwab", owner: "Jen Lambert", value: null, asOf: new Date().toISOString().slice(0, 10) }));
-    tbl.append(tb);
-    wrap.append(h("div", { class: "sheet-scroll", tabindex: "0" }, tbl));
-    wrap.append(h("p", { class: "note" }, `Total outside …965: ${usd(sum(I.accounts, (a) => a.value))}. The last row adds a new account.`));
+    const rows = T.assets.filter((r) => !r.key.startsWith("sys:prop:"));
+    const valueCell = (r) => {
+      const typed = (r.key.startsWith("m:") || r.key.startsWith("sys:acct:")) && !r.plaidAccountId && !r.vistaAccountId;
+      if (!typed) return usd(r.value);
+      const v = numIn(r.value, "0.01", { "aria-label": `Value of ${r.name}` });
+      return nextTo(v, link("Save", async () => {
+        if (num(v.value) == null) return toast(root.firstChild, "Enter a value.", "err");
+        if (r.key.startsWith("m:")) return saveBalance(root, { op: "update", key: r.key, patch: { value: v.value, asOf: today } }, "Saved.");
+        try { await save("account", { account: { ...I.accounts.find((a) => `sys:acct:${a.id}` === r.key), value: v.value, asOf: today } }); toast(root.firstChild, "Saved."); renderInputs(root); } catch (e) { toast(root.firstChild, e.message, "err"); }
+      }));
+    };
+    if (rows.length) wrap.append(table([
+      { key: "n", label: "Account", get: (r) => h("strong", {}, r.name) }, { label: "Type", get: (r) => r.typeInfo.label },
+      { key: "v", label: "Value", num: 1, get: valueCell },
+      { label: "Pays a year", num: 1, get: (r) => { const p = incomeOf(r); return p && p.amount ? h("span", { title: `From ${p.basis}` }, usd(p.amount) + (p.est ? "*" : "")) : "—"; } },
+      { label: "Where the value comes from", get: (r) => h("span", { class: "muted small" }, [r.basis, feedText(r.plaidAccountId)].filter(Boolean).join(". ")) },
+    ], rows, { n: "Total", v: usd(sum(rows, (r) => r.value)) }));
+    else wrap.append(h("p", { class: "note" }, "No accounts are on the balance sheet yet."));
+    const notes = [`Buildings are listed under Properties. Names, types and links are changed on the `, goTo("Overview", "#overview"), "."];
+    if (rows.some((r) => (incomeOf(r) || {}).est)) notes.push(` * Where the site has no yield on file, it assumes ${M.asm.otherYield}% (set on the `, goTo("Cash Flow tab", "#cashflow"), ").");
+    wrap.append(h("p", { class: "note" }, notes));
+
+    // connected, but not on the balance sheet
+    const ready = B.plaid.filter((a) => !a.row && !a.dismissed), label = (id) => { for (const g of B.groups) for (const [t, l] of g.t) if (t === id) return l; return ""; };
+    if (ready.length) wrap.append(h("h4", { class: "inc-head" }, `Connected, but not counted yet (${ready.length})`), table([
+      { label: "Account", get: (a) => h("strong", {}, `${a.institution} ${a.shortName || a.name} …${a.mask || ""}`) },
+      { label: "Would be added as", get: (a) => `${a.suggestedSide === "liability" ? "Liability" : "Asset"}, ${label(a.suggestedType)}` },
+      { label: "Balance", num: 1, get: (a) => usd(a.current) },
+      { label: "", get: (a) => { const twin = ((B.pairReady || {}).plaid || {})[a.id], t = twin && T.assets.find((x) => x.key === twin); return h("span", { class: "muted small" }, [t ? `Already on the balance sheet as ${t.name}` : null, feedText(a.id)].filter(Boolean).join(". ")); } },
+      { label: "", get: (a) => {
+        const twin = ((B.pairReady || {}).plaid || {})[a.id], t = twin && T.assets.find((x) => x.key === twin);
+        return h("span", { class: "inp-edit" }, t ? link("Link the two", () => saveBalance(root, { op: "tag", key: twin, plaidAccountId: a.id }, "Linked."))
+          : link("Add", () => saveBalance(root, { op: "add", row: { side: a.suggestedSide, type: a.suggestedType, plaidAccountId: a.id } }, "Added to the balance sheet.")),
+        link("Leave out", () => saveBalance(root, { op: "dismiss", plaidAccountId: a.id }, "Left off the balance sheet."))); } },
+    ], ready));
+
+    // add by hand: goes on the balance sheet, the one list of accounts
+    const type = h("select", { class: "ws-select" }, B.groups.filter((g) => g.side === "asset").map((g) => [g, g.t.filter(([t]) => !B.propertyTypes.includes(t))]).filter(([, t]) => t.length).map(([g, t]) => h("optgroup", { label: g.g }, t.map(([id, l]) => h("option", { value: id }, l)))));
+    const nm = txtIn("", { placeholder: "e.g. Fidelity 401(k)" }), v = numIn(null, "0.01"), d = dateIn(today);
+    wrap.append(h("details", { class: "ws-add" }, h("summary", {}, "Add an account by hand"), h("div", { class: "tax-form" }, field("Name", nm), field("Type", type), field("Value $", v), field("As of", d)),
+      h("div", { class: "toolbar" }, h("button", { class: "btn-small", type: "button", onclick: () => saveBalance(root, { op: "add", row: { side: "asset", type: type.value, name: nm.value, value: v.value, asOf: d.value } }, "Added to the balance sheet.") }, "Add"),
+        h("span", { class: "note inline" }, "For an account a bank can share, connect it below instead so it stays current."))));
     wrap.append(plaidPanel(root, I));
     return wrap;
   }
@@ -198,13 +302,67 @@
   if (/[?&]oauth_state_id=/.test(location.search)) { location.hash = "#inputs"; setTimeout(() => plaidLink(document.getElementById("report"), {}, true), 1200); }
 
   /* ----- properties ----- */
-  async function propertiesSection(root, D, I, L) {
+  // A building's tax basis as the Tax Plan reads it: typed here, else from the building's own record.
+  function depOf(I, D, pid) {
+    const b = D.properties[pid].building || {}, d = (I.properties[pid] || {}).depreciation || {}, sch = d.schedule || [];
+    const costBasis = d.costBasis || (b.purchasePrice > 0 ? b.purchasePrice + (b.improvements || 0) : 0), dates = sch.map((a) => a.placedInService);
+    const landTyped = d.land != null || (sch.length > 0 && costBasis > 0);
+    return sch.length ? { schedule: true, lines: sch.length, est: sch.some((a) => a.estimated), cost: sum(sch, (a) => a.cost) + (d.land ?? costBasis * (d.landPct ?? 20) / 100), from: dates.every(Boolean) ? dates.slice().sort()[0] : null, landKnown: landTyped, landPct: d.landPct ?? 20 }
+      : { schedule: false, cost: costBasis, from: d.placedInService || b.placedInService || b.purchaseDate || null, landKnown: ![null, 20].includes(d.landPct ?? b.landPct ?? null), landPct: d.landPct ?? b.landPct ?? 20 };
+  }
+  // The year of expenses behind a building's figures, by category, with what was estimated marked.
+  function expenseLines(pv, E) {
+    const by = {};
+    if (pv.src === "proforma" && !E) return by;
+    for (const x of ((pv.bank && pv.bank.rows) || []).concat(E ? E.rows : [])) if (!x.income && !x.capital) { const o = (by[x.category] = by[x.category] || { amount: 0, est: false }); o.amount += x.amount; o.est = o.est || !!x.est; }
+    return by;
+  }
+  // What every tab is using for this building today, and where each figure comes from.
+  function inUse(I, N, pid) {
+    const { M, Y1, X, D } = N, p = D.properties[pid], home = M.homes.find((x) => x.id === pid), pv = M.props.find((x) => x.id === pid);
+    const rows = [], add = (l, v, from, sub) => rows.push({ l, v, from, _class: sub ? "inp-sub" : null });
+    const debts = M.debts.filter((d) => d.secures === pid);
+    const loans = () => debts.forEach((d) => { add(d.name, usd(d.balance), d.source); add("Interest rate", d.rate > 0 ? pct(d.rate, 2) : "0%*", d.rate > 0 ? (d.kind === "amortizing" ? "Principal and interest" : d.estYears ? `No payment terms on file: assumed to pay off over ${d.estYears} years*` : "No payment terms on file: assumed interest only*") : "Not on file. Enter it under Loans & rates", true); });
+    if (home) {
+      const pi = I.properties[pid] || {}, hx = X && X.homes.find((x) => x.id === pid), cost = (pi.depreciation || {}).costBasis || home.b.purchasePrice;
+      add("Value", usd(home.value), home.valueBasis); loans();
+      add("Property tax", (pi.expenses || {}).propertyTax > 0 ? usd(pi.expenses.propertyTax) : "not on file", "Entered below");
+      add("Cost basis", cost ? usd(cost) : "not on file", "Entered below; used only if it's sold");
+      if (hx) add("Interest deducted this year", usd(hx.interest), hx.loanSrc === "none" ? "Tax Plan: none, because no mortgage with a rate is tied to the home" : `Tax Plan, from ${hx.loanSrc}`);
+      return { rows, by: {} };
+    }
+    if (!pv) return null;
+    const F = window.BSWealthModel.cardFigures(M, pv, Y1), E = F.E, by = expenseLines(pv, E), dep = depOf(I, D, pid), tx = X && X.rentals.find((x) => x.id === pid);
+    const from = E ? "Last 12 months from the bank, with gaps filled" : pv.src === "proforma" ? "Pro forma*" : pv.unconfirmed ? "Last 12 months from the bank, not confirmed*" : "Last 12 months in the ledger";
+    add("Value", pv.value ? usd(pv.value) : "not on file", pv.value ? pv.valueBasis : "Enter one below");
+    add(pv.src === "proforma" && !E ? "Rent, after vacancy" : "Rent collected", usd(F.pv2.gross) + F.S.rent, from);
+    add("Operating expenses", usd(F.pv2.opex) + F.S.opex, from);
+    Object.entries(by).sort((a, b) => b[1].amount - a[1].amount).forEach(([c, o]) => add(c, usd(o.amount) + (o.est ? "*" : ""), o.est ? "Includes an estimate" : "Bank and ledger", true));
+    add("Net operating income", usd(F.pv2.noi) + F.S.noi, "Rent less operating expenses");
+    if (pv.value && F.pv2.noi > 0) add("Cap rate", pct((F.pv2.noi / pv.value) * 100, 2) + F.S.noi, pv.valueBasis.startsWith("NOI") ? "Market rate, entered below" : "Net operating income ÷ the value above");
+    loans();
+    const share = (I.properties[pid] || {}).interestInvestmentPct || 0;
+    if (debts.length) add("Interest traced to investments", pct(share), share ? "Counts as investment interest (Form 4952)" : "All of it is a rental expense", true);
+    add("Cost basis", dep.cost ? usd(dep.cost) + (dep.est || !dep.landKnown ? "*" : "") : "not on file", dep.schedule ? `${dep.lines}-line depreciation schedule${dep.landKnown ? "" : "; land cost not on file"}` : dep.cost ? `Purchase price; land taken as ${dep.landPct}%${dep.landKnown ? "" : "*"}` : "Enter it below");
+    add("In service since", dep.from ? fmtDate(dep.from) : "not on file", dep.from ? "" : "Enter it below");
+    if (tx) { add("Depreciation this year", usd(tx.dep.federal) + (dep.est ? "*" : ""), "Tax Plan"); if (tx.src === "rent roll") add("Rent on the Tax Plan", usd(tx.rent), "The rent roll below, which it uses in place of the bank's year"); }
+    return { rows, by, pv, F };
+  }
+  // Rent roll rows from the tenants and leases on the building's own tab.
+  function tenantRows(p) {
+    const ls = p.leases || [], d = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+    return (p.tenants || []).filter((t) => t.status === "active").map((t) => { const l = ls.find((x) => x.id === t.leaseId || x.tenantId === t.id), r = l && window.BSPropX.leaseRentOn(l, d); return { tenant: t.name, unit: t.suite || (l && l.suite) || "", rent: r != null ? r : t.expected || 0, sqft: l && l.sf, leaseEnd: l && l.expiration }; }).filter((x) => x.rent > 0);
+  }
+  async function propertiesSection(root, D, I, L, N) {
     const wrap = h("div", { "data-sec": "Properties" });
-    wrap.append(section("Properties", "Value, loan, rent roll, operating expenses, depreciation and cost segregation for each building. Rent and expense totals also update the Properties, Overview and Cash Flow tabs."));
+    wrap.append(section("Properties", "Pick a building. First comes what every tab uses for it today and where each figure comes from; below that, the boxes to change it."));
     const ids = (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status === "active");
     if (!ids.length) { wrap.append(h("p", { class: "note" }, "No active properties.")); return wrap; }
     if (!propSel || !ids.includes(propSel)) propSel = ids[0];
     wrap.append(h("div", { class: "periodbar" }, ids.map((id) => h("button", { type: "button", class: "pb" + (id === propSel ? " on" : ""), onclick: () => { propSel = id; renderInputs(root); } }, D.properties[id].name))));
+    const now = N ? inUse(I, N, propSel) : null, by = (now && now.by) || {};
+    if (now) wrap.append(h("h4", { class: "inc-head" }, `In use today: ${D.properties[propSel].name}`), table([{ label: "Figure", get: (x) => x.l }, { label: "Amount", num: 1, get: (x) => x.v }, { label: "Where it comes from", get: (x) => h("span", { class: "muted small" }, x.from || "") }], now.rows),
+      now.pv ? h("p", { class: "note" }, "Months, tenants and each estimate are on ", goTo(`${D.properties[propSel].name}'s own page`, window.BSProps.href(propSel)), ". Boxes left blank below keep using the figures above.") : null);
     const pid = propSel, p = D.properties[pid], b = p.building || {}, pi = JSON.parse(JSON.stringify(I.properties[pid] || {}));
     pi.rentRoll = pi.rentRoll || []; pi.expenses = pi.expenses || {}; pi.vacancyPct = pi.vacancyPct ?? b.vacancyPct;
     // Not entered here yet: start from the building's own record.
@@ -213,7 +371,7 @@
 
     // value
     const vMethod = sel([["entered", "Entered value"], ["cap", "NOI ÷ cap rate"]], b.valuationMethod || "entered");
-    const vVal = numIn(b.currentValue, "1000"), vCap = numIn(b.capRate, "0.05"), vAddr = txtIn(b.address, { placeholder: "Street, city" }), vUnits = numIn(b.units, "1"), vSf = numIn(b.squareFeet, "1");
+    const vVal = numIn(b.currentValue, "1000"), vCap = numIn(b.capRate, "0.05", now && now.pv && now.pv.value && now.F.pv2.noi > 0 ? { placeholder: `${((now.F.pv2.noi / now.pv.value) * 100).toFixed(2)} on today's value` } : {}), vAddr = txtIn(b.address, { placeholder: "Street, city" }), vUnits = numIn(b.units, "1"), vSf = numIn(b.squareFeet, "1");
     wrap.append(h("h4", { class: "inc-head" }, "Value"), h("div", { class: "tax-form" },
       field("Valuation method", vMethod), field("Current value $", vVal, b.valueAsOf ? `as of ${fmtDate(b.valueAsOf)}` : ""), field("Cap rate %", vCap, "Used when the method is NOI ÷ cap rate; see the Valuation tab"),
       field("Address", vAddr), field("Units", vUnits), field("Square feet", vSf)));
@@ -223,6 +381,8 @@
     wrap.append(h("h4", { class: "inc-head" }, "Mortgage", m.placeholder ? h("span", { class: "ws-pill s-assigned" }, " Placeholder ") : null));
     if (adminLoan) wrap.append(h("p", { class: "note" }, `This building's loan is set up on the Admin tab ("${adminLoan.name}"); edit it under Loans & rates below. The Admin loan is used everywhere.`));
     else {
+      const held = N ? N.M.debts.filter((d) => d.secures === pid && d.kind !== "margin" && !String(d.id).startsWith("pm-")) : [];
+      if (held.length) wrap.append(h("p", { class: "note" }, `In use: ${held.map((d) => `${d.name}, ${usd(d.balance)}${d.rate > 0 ? ` at ${pct(d.rate, 2)}` : " with no rate"}`).join("; ")}. Its rate is changed under Loans & rates. Enter the original terms here only to add its payment schedule: when they describe the same loan, the two are treated as one.`));
       const mA = numIn(m.amount, "1000"), mR = numIn(m.rate, "0.01"), mY = numIn(m.amortYears ?? 30, "1"), mT = numIn(m.termYears, "1"), mD = dateIn(m.loanDate), mF = dateIn(m.firstPaymentDate), mL = txtIn(m.lender);
       wrap.append(h("div", { class: "tax-form" }, field("Loan amount $", mA), field("Rate %", mR), field("Amortization (years)", mY), field("Balloon / term (years)", mT, "Blank if fully amortizing"), field("Loan date", mD), field("First payment", mF), field("Lender", mL)),
         h("div", { class: "toolbar" }, h("button", { class: "btn-small ghost", type: "button", onclick: async () => {
@@ -248,13 +408,17 @@
       return tr;
     };
     pi.rentRoll.forEach((u) => rr.append(rrRow(u)));
+    const onFile = window.BSPropX ? tenantRows(p) : [];
     const rrT = h("table", { class: "grid dgrid inp-rr" }, h("thead", {}, h("tr", {}, ["Unit", "Tenant", "Monthly rent $", "Sq ft", "Lease ends", "Annual increase %", "Vacant", ""].map((c) => h("th", {}, c)))), rr);
     rentOnly.append(h("div", { class: "sheet-scroll", tabindex: "0" }, rrT), h("div", { class: "toolbar" }, h("button", { class: "link-button dark", type: "button", onclick: () => { rr.append(rrRow({})); } }, "+ Add unit"),
-      h("span", { class: "note inline" }, "One row per unit or lease. For a single-tenant or whole-building figure, use one row.")));
+      onFile.length && !pi.rentRoll.length ? h("button", { class: "link-button dark", type: "button", onclick: (ev) => { onFile.forEach((u) => rr.append(rrRow(u))); ev.target.remove(); paintNoi(); } }, `Fill in the ${onFile.length} tenant${onFile.length === 1 ? "" : "s"} on file`) : null,
+      h("span", { class: "note inline" }, "Optional. Once saved, the Tax Plan uses the rent roll and the expenses below in place of the bank's year.")));
 
     // expenses
     const e = pi.expenses;
-    const ex = { propertyTax: numIn(e.propertyTax, "1"), insurance: numIn(e.insurance, "1"), repairs: numIn(e.repairs, "1"), utilities: numIn(e.utilities, "1"), managementPct: numIn(e.managementPct, "0.1"), reserves: numIn(e.reserves, "1"), other: numIn(e.other, "1") };
+    // A zero is shown as a blank box: nothing was typed, and the gray figure is what the bank shows.
+    const exIn = (k, step, cat) => numIn(e[k] || "", step, by[cat] ? { placeholder: `${Math.round(by[cat].amount).toLocaleString("en-US")}${by[cat].est ? "*" : ""} in use` } : {});
+    const ex = { propertyTax: exIn("propertyTax", "1", "Property tax"), insurance: exIn("insurance", "1", "Insurance"), repairs: exIn("repairs", "1", "Repairs & maintenance"), utilities: exIn("utilities", "1", "Utilities"), managementPct: exIn("managementPct", "0.1"), reserves: exIn("reserves", "1"), other: exIn("other", "1", "Other") };
     const vac = numIn(pi.vacancyPct ?? 5, "0.5"), rg = numIn(pi.rentGrowthPct ?? 3, "0.1"), eg = numIn(pi.expenseGrowthPct ?? 3, "0.1"), tg = numIn(pi.propertyTaxGrowthPct ?? 3, "0.1");
     rentOnly.append(h("h4", { class: "inc-head" }, "Operating expenses and growth (annual)"), h("div", { class: "tax-form" },
       field("Property tax $", ex.propertyTax), field("Insurance $", ex.insurance), field("Repairs & maintenance $", ex.repairs), field("Utilities $", ex.utilities),
@@ -273,6 +437,7 @@
     }
     function paintNoi() {
       const c = collect();
+      if (!c.rentRoll.length && !Object.values(c.expenses).some((x) => num(x) > 0)) { noiBox.replaceChildren(); return; } // nothing typed: a row of zeros would look like the building's figures
       const gross = sum(c.rentRoll, (u) => (u.vacant ? 0 : (num(u.rent) || 0) * 12));
       const egi = gross * (1 - (num(c.vacancyPct) || 0) / 100);
       const ee = c.expenses, opex = ["propertyTax", "insurance", "repairs", "utilities", "reserves", "other"].reduce((a, k) => a + (num(ee[k]) || 0), 0) + egi * (num(ee.managementPct) || 0) / 100;
@@ -328,9 +493,27 @@
   }
 
   /* ----- loans & rates ----- */
-  function loansSection(root, L, D) {
+  // Every loan on the balance sheet, with its rate editable where it lives.
+  function loansInUse(root, N) {
+    const { T, B } = N, name = (k) => (T.assets.find((a) => a.key === k) || {}).name || "Not linked", rateOf = (r) => (r.debt ? r.debt.baseRate : r.rate);
+    const rateCell = (r) => {
+      const stored = (B.balance.rows[r.key] || {}).rate;
+      if (!(r.key.startsWith("m:") || r.key === "sys:margin")) return rateOf(r) != null ? pct(rateOf(r), 2) : "—";
+      const i = numIn(stored, "0.01", { min: "0", max: "30", placeholder: rateOf(r) > 0 ? `${rateOf(r).toFixed(2)}${r.key === "sys:margin" ? "*" : ""}` : r.type === "cc" ? "" : "missing", "aria-label": `Rate for ${r.name}` });
+      return nextTo(i, link("Save", () => saveBalance(root, { op: "update", key: r.key, patch: { rate: i.value } }, "Rate saved.")));
+    };
+    const yearly = (r) => (r.value * (rateOf(r) || 0)) / 100 * (r.key === "sys:margin" ? 365 / 360 : 1);
+    return [table([
+      { key: "n", label: "Loan", get: (r) => h("strong", {}, r.name) }, { label: "Type", get: (r) => r.typeInfo.label }, { key: "b", label: "Balance", num: 1, get: (r) => usd(r.value) }, { label: "Rate %", num: 1, get: rateCell },
+      { key: "i", label: "Interest a year", num: 1, get: (r) => (yearly(r) ? usd(yearly(r)) : noRate(r) ? h("span", { class: "warn-text" }, "$0*") : "—") },
+      { label: "Against", get: (r) => (r.link ? name(r.link) : r.type === "cc" ? "—" : "Not linked") }, { label: "Where it comes from", get: (r) => h("span", { class: "muted small" }, r.basis || "") },
+    ], T.liabs, { n: "Total", b: usd(sum(T.liabs, (r) => r.value)), i: usd(sum(T.liabs, yearly)) }),
+    h("p", { class: "note" }, `Interest is today's balance times the rate.${T.liabs.some(noRate) ? " * No rate is on file, so none is counted." : ""}${T.liabs.some((r) => r.key === "sys:margin" && (B.balance.rows[r.key] || {}).rate == null) ? " The margin rate is assumed* from Fed Funds until one is typed." : ""} Link a loan to a different asset on the `, goTo("Overview", "#overview"), ".")];
+  }
+  function loansSection(root, L, D, N) {
     const wrap = h("div", { "data-sec": "Loans & rates" });
     wrap.append(section("Loans & rates", L ? `Fed Funds target ${L.fed && L.fed.upper != null ? `${L.fed.lower}–${L.fed.upper}%` : "unavailable"}${L.fed && L.fed.overridden ? " (overridden on the Admin tab)" : ` (live from ${(L.feed && L.feed.feed) || "the Fed"})`}. Floating loans, including the Schwab margin loan, are priced as the Fed Funds upper bound plus the spread.` : "Loans couldn't be loaded."));
+    if (N && N.T.liabs.length) wrap.append(...loansInUse(root, N));
     if (!L) return wrap;
     const secOpts = [["", "—"], ["portfolio", "Portfolio"], ["other", "Other"]].concat((D.order || []).filter((id) => D.properties[id].status !== "archived" || L.loans.some((l) => l.secures === id)).map((id) => [id, D.properties[id].name]));
     const kinds = [["amortizing", "Amortizing"], ["interest-only", "Interest-only"], ["margin", "Margin"], ["line", "Line of credit"]];
@@ -347,28 +530,38 @@
     };
     L.loans.filter((l) => (l.status || "open") === "open").forEach((l) => rowsEl.append(row(l)));
     rowsEl.append(row({ kind: "margin", rateType: "floating", spread: 0.75, secures: "portfolio", name: "" }));
-    wrap.append(h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "grid dgrid inp-loans" },
+    const some = L.loans.some((l) => (l.status || "open") === "open"), box = h("details", { class: "ws-add", open: some || !N ? true : null }, h("summary", {}, some ? "Loans set up with their own terms" : "Set up a loan with its own terms"));
+    wrap.append(box);
+    if (N && N.T.liabs.length) box.append(h("p", { class: "note" }, "Only for a loan that isn't listed above. Entering one that is would count it twice."));
+    box.append(h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "grid dgrid inp-loans" },
       h("thead", {}, h("tr", {}, ["Name", "Kind", "Rate", "Fixed %", "Spread %", "Original amount", "Amort. months", "First payment", "Secured by", "Rate now", "Balance", ""].map((x) => h("th", {}, x)))), rowsEl)));
     const placeholders = (D.order || []).filter((id) => D.properties[id].status === "active" && D.properties[id].mortgage && D.properties[id].mortgage.placeholder);
-    wrap.append(h("p", { class: "note" }, `The last row adds a loan (it starts as a margin loan at Fed + 0.75%; change as needed). Property mortgages entered under Properties are used when no loan here is secured by that building.${placeholders.length ? ` Placeholder mortgages in use: ${placeholders.map((id) => D.properties[id].name).join(", ")}.` : ""} Balances, closing and history are on the Admin tab.`));
+    box.append(h("p", { class: "note" }, `The last row adds a loan (it starts as a margin loan at Fed + 0.75%; change as needed). Property mortgages entered under Properties are used when no loan here is secured by that building.${placeholders.length ? ` Placeholder mortgages in use: ${placeholders.map((id) => D.properties[id].name).join(", ")}.` : ""} Balances, closing and history are on the Admin tab.`));
     return wrap;
   }
 
   /* ----- tax profile ----- */
-  function taxSection(root, I) {
+  function taxSection(root, I, N) {
+    const X = N && N.X, homes = (N && N.M.homes) || [], sure = !!I.taxConfirmedAt, unsure = sure ? null : "Starting value*, not confirmed";
     const t = I.tax, wrap = h("div", { "data-sec": "Taxes" });
     wrap.append(section("Taxes", "Jen's tax profile. The quick marginal rates drive the estimates on the Schwab Accounts, Income and Cash Flow tabs; the Tax Plan tab runs the full calculation with the brackets and rules under Tax law."));
     const F = {};
     const n = (k, label, step, hint) => { F[k] = numIn(t[k], step); return field(label, F[k], hint); };
     const c = (k, label) => { const x = check(label, t[k]); F[k] = x.i; return x.el; };
+    if (X) wrap.append(h("h4", { class: "inc-head" }, `What the Tax Plan makes of it, ${X.year}*`), kpis([
+      { label: "Estimated total tax", value: usd(X.total), sub: `federal ${usd(X.federal.total + X.niit.tax)} · Illinois ${usd(X.illinois.tax)}`, lead: true },
+      { label: "Adjusted gross income", value: usd(X.agi), sub: `taxable ${usd(X.taxable)}` },
+      { label: "Deductions", value: usd(X.deductions.used), sub: X.deductions.itemizing ? "itemized" : "standard deduction" },
+      { label: "Marginal federal rates", value: `${X.marginal.ordinary}% / ${X.marginal.preferential}%`, sub: "ordinary / long-term, before the 3.8% tax" },
+    ]), h("p", { class: "note" }, `* A full-year estimate from the profile below and the site's own income, gains and buildings.${X.carryforwards.stLoss + X.carryforwards.ltLoss > 0 ? ` It carries ${usd(X.carryforwards.stLoss + X.carryforwards.ltLoss)} of capital losses into ${X.year + 1}.` : ""}`));
     F.filingStatus = sel([["single", "Single"], ["mfj", "Married filing jointly"]], t.filingStatus);
     wrap.append(h("h4", { class: "inc-head" }, "Profile"), h("div", { class: "tax-form" },
-      field("Filing status", F.filingStatus), n("year", "Tax year", "1"), n("birthYear", "Birth year", "1", "For IRA required distributions"),
+      field("Filing status", F.filingStatus, unsure), n("year", "Tax year", "1"), n("birthYear", "Birth year", "1", "For IRA required distributions"),
       n("otherOrdinaryIncome", "Other ordinary income $", "100", "Wages, business income, interest elsewhere"), n("otherQualifiedDividends", "Other qualified dividends $", "100"),
       n("otherNetCapitalGain", "Other net capital gains $", "100", "Outside these accounts; losses negative"), n("iraDistributions", "IRA withdrawals this year $", "100"),
-      n("otherItemized", "Other itemized deductions $", "100", "Charity, home mortgage interest"), n("otherStateLocalTax", "Other state & local taxes $", "100", "Home property tax (rental property tax is on Schedule E)")));
+      n("otherItemized", "Other itemized deductions $", "100", homes.length ? `Charity and the like. ${homes[0].name}'s mortgage interest is already counted` : "Charity, home mortgage interest"), n("otherStateLocalTax", "Other state & local taxes $", "100", homes.length ? `Not ${homes[0].name}'s property tax: that goes under Properties, and entering it here too would count it twice` : "Home property tax (rental property tax is on Schedule E)")));
     wrap.append(h("h4", { class: "inc-head" }, "Portfolio income character"), h("div", { class: "tax-form" },
-      n("cashDivQualifiedPct", "Qualified share of cash dividends %", "1", "Covered-call and income funds are mostly non-qualified"), n("rocPct", "Return-of-capital share of cash dividends %", "1", "Reduces basis instead of being taxed now"),
+      n("cashDivQualifiedPct", "Qualified share of cash dividends %", "1", `Covered-call and income funds are mostly non-qualified.${X && X.income.cashDiv ? ` Applies to ${usd(X.income.cashDiv)} this year` : ""}`), n("rocPct", "Return-of-capital share of cash dividends %", "1", "Reduces basis instead of being taxed now"),
       c("deductMarginInterest", "Deduct margin interest (Form 4952)"), c("niit", "Apply the 3.8% net investment income tax")));
     wrap.append(h("h4", { class: "inc-head" }, "Rentals"), h("div", { class: "tax-form" },
       c("reps", "Jen qualifies as a real estate professional (750+ hours, material participation)"), c("activeParticipation", "Active participation (for the $25,000 allowance)"),
@@ -376,7 +569,8 @@
     wrap.append(h("h4", { class: "inc-head" }, "Carryforwards from last year"), h("div", { class: "tax-form" },
       n("stLossCarryforward", "Short-term capital loss $", "1"), n("ltLossCarryforward", "Long-term capital loss $", "1"), n("passiveLossCarryforward", "Suspended passive losses $", "1"), n("investmentInterestCarryforward", "Investment interest $", "1"), n("qbiLossCarryforward", "QBI loss $", "1")));
     wrap.append(h("h4", { class: "inc-head" }, "Quick marginal rates (other tabs)"), h("div", { class: "tax-form" },
-      n("marginalOrdinary", "Federal ordinary %", "0.1"), n("marginalQualified", "Federal qualified / long-term %", "0.1"), n("stateRate", "Illinois %", "0.01")));
+      n("marginalOrdinary", "Federal ordinary %", "0.1", X ? `The Tax Plan works out ${X.marginal.ordinary}%` : null), n("marginalQualified", "Federal qualified / long-term %", "0.1", X ? `The Tax Plan works out ${X.marginal.preferential}%` : null), n("stateRate", "Illinois %", "0.01")));
+    if (X && (X.marginal.ordinary !== t.marginalOrdinary || X.marginal.preferential !== t.marginalQualified)) wrap.append(h("div", { class: "toolbar" }, link("Fill in the Tax Plan's rates", (e) => { F.marginalOrdinary.value = X.marginal.ordinary; F.marginalQualified.value = X.marginal.preferential; e.target.replaceWith(h("span", { class: "note inline" }, "Filled in. Press Save taxes to keep them.")); }), h("span", { class: "note inline" }, "The other tabs use the quick rates above, which differ from the Tax Plan's.")));
     wrap.append(h("div", { class: "toolbar" }, h("button", { class: "btn-small", type: "button", onclick: async () => {
       const tax = Object.fromEntries(Object.entries(F).map(([k, i]) => [k, i.type === "checkbox" ? i.checked : i.value]));
       try { await save("tax", { tax }); toast(root.firstChild, "Tax profile saved."); renderInputs(root); } catch (e) { toast(root.firstChild, e.message, "err"); }
@@ -390,7 +584,7 @@
     const fs = S.inputs.tax.filingStatus === "mfj" ? "mfj" : "single";
     wrap.append(section(`Tax law, ${P.year}`, `Federal (IRS) and Illinois rules the Tax Plan uses, preloaded as of ${fmtDate(B.asOf)} and editable. Showing ${fs === "mfj" ? "married filing jointly" : "single"} thresholds (change filing status above).`));
     const inputs = [];
-    const nf = (path, label, hint) => { const v = path.reduce((o, k) => o && o[k], P); const i = numIn(v, "any"); inputs.push([path, i]); return field(label, i, hint); };
+    const nf = (path, label, hint) => { const v = path.reduce((o, k) => o && o[k], P); const i = numIn(v, "any"), was = path.reduce((o, k) => o && o[k], B); inputs.push([path, i]); return field(label, i, v !== was ? `Changed here; the published figure is ${Number(was).toLocaleString("en-US")}` : hint); };
     const br = P.federal.brackets[fs];
     const brIns = br.map(([lo, rate]) => [numIn(lo, "1"), numIn(rate, "0.1")]);
     wrap.append(h("h4", { class: "inc-head" }, "Federal ordinary brackets"), table([{ label: "Taxable income over", get: (r) => r[0] }, { label: "Rate %", get: (r) => r[1] }], brIns));
@@ -417,6 +611,20 @@
       h("button", { class: "link-button dark", type: "button", onclick: async () => { if (!confirm("Reset every tax-law value to the preloaded defaults?")) return; try { await save("resetParams"); renderInputs(root); } catch (e) { toast(root.firstChild, e.message, "err"); } } }, "Reset to defaults")));
     // bracket table inputs are elements; the table helper renders them via get()
     return wrap;
+  }
+
+  /* ----- forecast settings and planned deals: shown here, changed on their own tabs ----- */
+  function forecastSection(N) {
+    const a = N.M.asm, d = window.BSWealthModel.DEFAULTS, yr = (k) => `${a[k]}% a year`, deals = ((window.BSDeals && window.BSDeals.data && window.BSDeals.data.deals) || []).filter((x) => x.status !== "closed");
+    const rows = [["incomeGrowth", "Growth in distributions", yr], ["priceGrowth", "Growth in the portfolio's value", yr], ["rentGrowth", "Rent growth", yr], ["expenseGrowth", "Expense growth", yr], ["valueGrowth", "Growth in building values", yr],
+      ["otherYield", "Yield where none is on file", yr], ["fedShift", "Change in Fed Funds", (k) => (a[k] ? `${a[k] > 0 ? "+" : ""}${a[k]} points` : "none")], ["marginMode", "Spare cash", (k) => (a[k] === "paydown" ? "repays the margin loan" : "is kept")],
+      ["refiBalloons", "Loans that come due", (k) => (a[k] ? "refinanced on the same terms" : "paid in full")], ["rentalTax", "Rental losses", (k) => (a[k] === "offset" ? "offset other income" : "carried forward")],
+      ["priorPassiveLoss", "Passive losses brought in", (k) => usd(a[k])], ["taxTiming", "Taxes set aside", (k) => (a[k] === "quarterly" ? "each quarter" : "monthly")], ["startCash", "Cash on hand at the start", (k) => usd(a[k])], ["dealCashTo", "Cash left from planned deals", (k) => (a[k] === "cash" ? "kept as cash" : "goes to Schwab")]];
+    return h("div", { "data-sec": "Forecast" }, section("Forecast", "What the Cash Flow forecast assumes about the future. These don't change today's figures."),
+      table([{ label: "Assumption", get: (r) => r[1] }, { label: "Set to", get: (r) => r[2](r[0]) + (a[r[0]] === d[r[0]] ? "*" : "") }], rows),
+      h("p", { class: "note" }, "* The site's starting value. Change any of these on the ", goTo("Cash Flow tab", "#cashflow"), "."),
+      deals.length ? [h("h4", { class: "inc-head" }, "Planned deals"), table([{ label: "Deal", get: (x) => h("strong", {}, x.name) }, { label: "Closes", get: (x) => fmtDate(x.closeDate) }, { label: "Amount", num: 1, get: (x) => usd(x.amount || x.price || x.cost) }, { label: "Rate", num: 1, get: (x) => (x.rate != null ? pct(x.rate, 2) : "—") }, { label: "In the forecast", get: (x) => (x.on === false ? "No" : "Yes") }], deals)]
+        : null, h("p", { class: "note" }, deals.length ? "Terms are changed on the " : "No planned deals are on file. Add or import them on the ", goTo("Planned Deals tab", "#deals"), "."));
   }
 
   /* ======================= TAX PLAN ======================= */
