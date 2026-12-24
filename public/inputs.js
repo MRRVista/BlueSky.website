@@ -59,7 +59,7 @@
     return loadP;
   }
   const save = (op, extra) => api("/api/inputs", { version: S.inputs.version, op, ...extra }).then((d) => { S = d; pushDashTax(); window.dispatchEvent(new CustomEvent("bs:data-changed", { detail: ["inputs"] })); return d; });
-  // Quick marginal rates shared with the Schwab Accounts / Income / Cash Flow tabs.
+  // Quick marginal rates shared with the Schwab Accounts and Income tabs.
   function pushDashTax() {
     const t = S && S.inputs.tax; if (!t || !window.BSDash || !window.BSDash.setTax) return;
     window.BSDash.setTax({ ord: t.marginalOrdinary, qual: t.marginalQualified, state: t.stateRate, roc: t.rocPct, niit: t.niit, dedInt: t.deductMarginInterest });
@@ -544,7 +544,7 @@
   function taxSection(root, I, N) {
     const X = N && N.X, homes = (N && N.M.homes) || [], sure = !!I.taxConfirmedAt, unsure = sure ? null : "Starting value*, not confirmed";
     const t = I.tax, wrap = h("div", { "data-sec": "Taxes" });
-    wrap.append(section("Taxes", "Jen's tax profile. The quick marginal rates drive the estimates on the Schwab Accounts, Income and Cash Flow tabs; the Tax Plan tab runs the full calculation with the brackets and rules under Tax law."));
+    wrap.append(section("Taxes", "Jen's tax profile. The quick marginal rates drive the estimates on the Schwab Accounts and Income tabs; the Tax Plan and Cash Flow tabs run the full calculation with the brackets and rules under Tax law."));
     const F = {};
     const n = (k, label, step, hint) => { F[k] = numIn(t[k], step); return field(label, F[k], hint); };
     const c = (k, label) => { const x = check(label, t[k]); F[k] = x.i; return x.el; };
@@ -618,8 +618,8 @@
     const a = N.M.asm, d = window.BSWealthModel.DEFAULTS, yr = (k) => `${a[k]}% a year`, deals = ((window.BSDeals && window.BSDeals.data && window.BSDeals.data.deals) || []).filter((x) => x.status !== "closed");
     const rows = [["incomeGrowth", "Growth in distributions", yr], ["priceGrowth", "Growth in the portfolio's value", yr], ["rentGrowth", "Rent growth", yr], ["expenseGrowth", "Expense growth", yr], ["valueGrowth", "Growth in building values", yr],
       ["otherYield", "Yield where none is on file", yr], ["fedShift", "Change in Fed Funds", (k) => (a[k] ? `${a[k] > 0 ? "+" : ""}${a[k]} points` : "none")], ["marginMode", "Spare cash", (k) => (a[k] === "paydown" ? "repays the margin loan" : "is kept")],
-      ["refiBalloons", "Loans that come due", (k) => (a[k] ? "refinanced on the same terms" : "paid in full")], ["rentalTax", "Rental losses", (k) => (a[k] === "offset" ? "offset other income" : "carried forward")],
-      ["priorPassiveLoss", "Passive losses brought in", (k) => usd(a[k])], ["taxTiming", "Taxes set aside", (k) => (a[k] === "quarterly" ? "each quarter" : "monthly")], ["startCash", "Cash on hand at the start", (k) => usd(a[k])], ["dealCashTo", "Cash left from planned deals", (k) => (a[k] === "cash" ? "kept as cash" : "goes to Schwab")]];
+      ["refiBalloons", "Loans that come due", (k) => (a[k] ? "refinanced on the same terms" : "paid in full")],
+      ["taxTiming", "Taxes set aside", (k) => (a[k] === "quarterly" ? "each quarter" : "monthly")], ["startCash", "Cash on hand at the start", (k) => usd(a[k])], ["dealCashTo", "Cash left from planned deals", (k) => (a[k] === "cash" ? "kept as cash" : "goes to Schwab")]];
     return h("div", { "data-sec": "Forecast" }, section("Forecast", "What the Cash Flow forecast assumes about the future. These don't change today's figures."),
       table([{ label: "Assumption", get: (r) => r[1] }, { label: "Set to", get: (r) => r[2](r[0]) + (a[r[0]] === d[r[0]] ? "*" : "") }], rows),
       h("p", { class: "note" }, "* The site's starting value. Change any of these on the ", goTo("Cash Flow tab", "#cashflow"), "."),
@@ -822,6 +822,6 @@
   window.BSInputs = {
     tabs: [{ slug: "inputs", name: "Inputs" }, { slug: "taxplan", name: "Tax Plan" }, { slug: "valuation", name: "Valuation" }],
     render(slug, root) { ({ inputs: renderInputs, taxplan: renderTaxPlan, valuation: renderValuation })[slug](root); },
-    load, accountsForOverview, saveDashTax,
+    load, accountsForOverview, saveDashTax, get data() { return S; },
   };
 })();
