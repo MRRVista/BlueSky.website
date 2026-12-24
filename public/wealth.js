@@ -83,8 +83,7 @@
     fedShift: 0,             // percentage points added to floating rates
     rentGrowth: 3, expenseGrowth: 3, valueGrowth: 2, // % a year, real estate
     refiBalloons: true,      // assume balloon payments are refinanced at the same terms
-    rentalTax: "passive",    // passive (losses carried) | offset (losses reduce other income)
-    priorPassiveLoss: 0,     // suspended passive losses carried into the forecast ($)
+    rentalTax: "passive",    // passive (losses carried) | offset: follows "real estate professional" on the Inputs page, never saved here
     taxTiming: "monthly",    // monthly set-aside | quarterly estimates
     startCash: 0,            // cash on hand at the start ($)
     otherYield: 1.5,         // % a year paid by a brokerage account with no holdings or income on file
@@ -94,7 +93,9 @@
   let saved = null;     // last plan loaded from the server
   let draft = null;     // unsaved edits in this browser
   let years = DEFAULTS.horizon; // picked on the Cash Flow tab, for this visit only
-  const A = () => ({ ...DEFAULTS, ...(saved && saved.assumptions), ...(draft && draft.assumptions), horizon: years });
+  const A = () => ({ ...DEFAULTS, ...(saved && saved.assumptions), ...(draft && draft.assumptions), horizon: years, rentalTax: taxInputs() && taxInputs().inputs.tax.reps ? "offset" : "passive" });
+  // The tax profile, tax-law figures and building tax details from the Inputs page, as last loaded or saved.
+  const taxInputs = () => (window.BSInputs && window.BSInputs.data) || null;
   const items = () => (draft && draft.items) || (saved && saved.items) || [];
   function setDraft(patch) {
     draft = { assumptions: { ...(draft && draft.assumptions), ...(patch.assumptions || {}) }, items: patch.items || (draft && draft.items) || null };
@@ -102,35 +103,19 @@
   }
 
   /* ---------- data ---------- */
-  let cache = null;
+  let cache = null, taxcore = null;
   async function loadAll(force) {
     if (cache && !force) return cache;
     const [loans, plan] = await Promise.all([api("/api/loans").catch(() => null), api("/api/plan").catch(() => ({ version: 0, assumptions: {}, items: [] })), window.BSProps ? window.BSProps.load(force).catch(() => null) : null,
       window.BSBalance ? window.BSBalance.load(force).catch(() => null) : null,
       window.BSDeals ? window.BSDeals.load(force).catch(() => null) : null,
-      window.BSInputs ? window.BSInputs.load().catch(() => null) : null]); // accounts outside …965 and the tax rates
+      window.BSInputs ? window.BSInputs.load().catch(() => null) : null, // accounts outside …965 and the tax profile
+      import("/taxcore.js").then((m) => { taxcore = m; }).catch((e) => console.error("tax rules", e))]);
     saved = plan;
-    cache = { loans, props: window.BSProps && window.BSProps.data, analytics: window.BSAnalytics || null, balance: window.BSBalance && window.BSBalance.data };
+    cache = { taxcore, loans, props: window.BSProps && window.BSProps.data, analytics: window.BSAnalytics || null, balance: window.BSBalance && window.BSBalance.data };
     return cache;
   }
   window.addEventListener("bs:data-changed", () => { cache = null; });
-
-  /* ---------- taxes (shares the Income tab's assumptions) ---------- */
-  function taxRates() {
-    if (window.BSDash && window.BSDash.taxRates) return window.BSDash.taxRates();
-    return { ordinary: 0.37 + 0.0495 + 0.038, qualified: 0.20 + 0.0495 + 0.038, roc: 0, interestSave: 0.37 + 0.038 };
-  }
-  // Effective rate on portfolio distributions from the last 12 months' mix of tax characters.
-  function portfolioTaxRate(an) {
-    const R = taxRates();
-    if (!an || !window.BSDash || !window.BSDash.itemTax) return { rate: R.ordinary, basis: "ordinary rate (no income history)" };
-    const end = an.performance && an.performance.end || today();
-    const from = addMonths(end, -12);
-    const it = an.income.items.filter((x) => x.k !== "Margin interest" && x.d > from && x.d <= end);
-    const gross = sum(it, (x) => x.a);
-    if (!gross) return { rate: R.ordinary, basis: "ordinary rate (no income history)" };
-    return { rate: sum(it, (x) => window.BSDash.itemTax(x, R)) / gross, basis: "last 12 months' mix of income types, Income tab rates" };
-  }
 
   /* ---------- properties ---------- */
   // The type picked on the Overview decides it. A primary home has a value and a mortgage, but no rent, operating expenses or depreciation.
@@ -281,8 +266,6 @@
     const t0 = today(), startYM = ymAdd(t0.slice(0, 7), 1);
     const N = Math.round(Math.min(Math.max(asm.horizon, 1), 10) * 12);
     const months = Array.from({ length: N }, (_, k) => ymAdd(startYM, k));
-    const R = taxRates();
-    const PT = portfolioTaxRate(an);
 
     // portfolio
     const pos = an && an.positions;
@@ -360,11 +343,12 @@
           r.rent += rent; r.opex += opex;
         });
         // debts
-        r.interest = 0; r.principal = 0; r.balloon = 0; r.marginInterest = 0;
+        r.interest = 0; r.principal = 0; r.balloon = 0; r.marginInterest = 0; r.homeInterest = 0;
         r.dealCash = deals ? deals.step(ym, st) : 0; // pays off old loans, opens new ones, buys, draws and spends
         st.forEach((s) => {
           const d = s.d, e = E(d.secures === "portfolio" || flowProps.some((p) => p.id === d.secures) ? d.secures : "other");
           if (s.bal <= 0.005) return;
+          const before = r.interest, owed = s.bal;
           if (d.estPayment) { // no terms on file, but the bank shows principal being paid: a level payment is assumed
             const int = (s.bal * d.rate) / 1200, prin = Math.min(Math.max(d.estPayment - int, 0), s.bal);
             s.bal -= prin; e.interest += int; e.principal += prin; r.interest += int; r.principal += prin;
@@ -382,6 +366,7 @@
             e.interest += int; r.interest += int;
             if (d.kind === "margin") r.marginInterest += int;
           }
+          if (homes.some((x) => x.id === d.secures)) r.homeInterest += (r.interest - before) * Math.min(1, ctx.taxcore ? ctx.taxcore.HOME_DEBT_LIMIT / Math.max(owed, 1) : 1);
         });
         // custom
         r.custom = 0; r.customTaxable = 0;
@@ -418,36 +403,45 @@
       return rows;
     }
 
-    // taxes by calendar year, then spread into months
+    // Taxes by calendar year, then spread into months: the Tax Plan's own method (taxcore.js) on the forecast's income, with
+    // the tax profile and the traced interest share from the Inputs page. A part year is taxed at the rates its full year would
+    // reach. Only the tax these sources add is counted: other income in the profile sets the bracket, not the bill.
+    const TX = ctx.taxcore && taxInputs(), F = TX && TX.params.federal;
+    const invShare = (id) => (((TX && TX.inputs.properties[id]) || {}).interestInvestmentPct || 0) / 100;
     function taxes(rows) {
       const years = [...new Set(rows.map((r) => r.year))];
-      let carry = -Math.abs(asm.priorPassiveLoss || 0);
       const byYear = {};
+      const P0 = TX ? TX.inputs.tax : {};
+      let cf = { passive: P0.passiveLossCarryforward || 0, inv: P0.investmentInterestCarryforward || 0, qbi: P0.qbiLossCarryforward || 0, cap: (P0.stLossCarryforward || 0) + (P0.ltLossCarryforward || 0) };
       years.forEach((y) => {
-        const rs = rows.filter((r) => r.year === y);
-        const port = sum(rs, (r) => r.portIncome), mInt = sum(rs, (r) => r.marginInterest);
-        const portTax = port * PT.rate;
-        const intSave = Math.min(mInt, port) * R.interestSave;
+        const rs = rows.filter((r) => r.year === y), up = 12 / rs.length;
+        const port = sum(rs, (r) => r.portIncome), mInt = sum(rs, (r) => r.marginInterest), cust = sum(rs, (r) => r.customTaxable);
         const perProp = flowProps.map((pv) => {
-          const e = rs.map((r) => r.ent[pv.id] || {});
-          const net = sum(e, (x) => (x.inc || 0) - (x.opex || 0) - (x.interest || 0) - (x.dep || 0));
-          return { id: pv.id, net, dep: sum(e, (x) => x.dep || 0) };
+          const e = rs.map((r) => r.ent[pv.id] || {}), own = (((TX && TX.inputs.properties[pv.id]) || {}).depreciation) || {};
+          const filed = ctx.taxcore && TX && (own.schedule || []).length ? ctx.taxcore.depreciation(own, +y, TX.params) : null;
+          const dep = filed ? filed.federal / up : sum(e, (x) => x.dep || 0), interest = sum(e, (x) => x.interest || 0), traced = interest * invShare(pv.id);
+          const net = sum(e, (x) => (x.inc || 0) - (x.opex || 0)) - (interest - traced) - dep;
+          return { id: pv.id, net, dep, traced, ilAdjust: filed ? (filed.federal - filed.illinois) / up : 0, ubia: filed ? ctx.taxcore.basisOf(own).depreciable : pv.depBasis || 0 };
         });
-        const rentalNet = sum(perProp, (x) => x.net);
-        let rentalTaxable = rentalNet;
-        const carryStart = carry;
-        if (asm.rentalTax === "passive") {
-          const total = rentalNet + carry;
-          if (total < 0) { carry = total; rentalTaxable = 0; } else { carry = 0; rentalTaxable = total; }
-        }
-        const rentalTax = rentalTaxable * R.ordinary; // NIIT applies to passive rental income
-        const custTax = sum(rs, (r) => r.customTaxable) * (R.ordinary - 0.038);
-        const total = portTax - intSave + rentalTax + custTax;
-        // attribute to entities
-        const posNets = perProp.filter((x) => x.net > 0), posSum = sum(posNets, (x) => x.net);
-        const ent = { portfolio: portTax - intSave, other: custTax };
-        perProp.forEach((x) => { ent[x.id] = asm.rentalTax === "passive" ? (x.net > 0 && posSum ? rentalTax * x.net / posSum : 0) : x.net * R.ordinary; });
-        byYear[y] = { year: y, months: rs.length, port, portTax, mInt, intSave, perProp, rentalNet, rentalTaxable, rentalTax, custTax, total, carryStart, carryEnd: carry, ent };
+        const rentalNet = sum(perProp, (x) => x.net), traced = sum(perProp, (x) => x.traced), dep = sum(perProp, (x) => x.dep);
+        const Y = { year: y, months: rs.length, port, mInt, cust, perProp, rentalNet, traced, dep, total: 0, ent: {} };
+        byYear[y] = Y;
+        if (!TX) return;
+        const roc = port * (P0.rocPct || 0) / 100, qual = (port - roc) * (P0.cashDivQualifiedPct || 0) / 100, nonQual = port - roc - qual;
+        const homeTax = sum(homes.filter((x) => on(x.id)), (x) => ((((TX.inputs.properties[x.id] || {}).expenses) || {}).propertyTax || 0)), capLoss = Math.min(F.capitalLossLimit, cf.cap);
+        const T = { ...P0, passiveLossCarryforward: cf.passive * up, investmentInterestCarryforward: cf.inv * up, qbiLossCarryforward: cf.qbi * up };
+        const X = ctx.taxcore.householdTax(TX.params, { ...T, otherOrdinaryIncome: (P0.otherOrdinaryIncome || 0) + cust * up }, { nonQual: nonQual * up, qualDiv: qual * up + (P0.otherQualifiedDividends || 0), capLossDeduction: capLoss, marginInterest: mInt * up,
+          rentalNet: rentalNet * up, ilAdjust: sum(perProp, (x) => x.ilAdjust) * up, ubia: sum(perProp, (x) => x.ubia), rentalInvestInterest: traced * up, homeTax, homeInterest: sum(rs, (r) => r.homeInterest) * up });
+        const base = ctx.taxcore.householdTax(TX.params, { ...P0, passiveLossCarryforward: 0, investmentInterestCarryforward: 0, qbiLossCarryforward: 0 }, { qualDiv: P0.otherQualifiedDividends || 0 });
+        cf = { passive: X.suspended / up, inv: X.invInterestCF / up, qbi: X.qbiLossCF / up, cap: cf.cap - capLoss };
+        const part = (k) => (X[k] - base[k]) / up;
+        Object.assign(Y, { taxable: X.taxable / up, deduction: X.deduction / up, itemizing: X.itemizing, qbi: X.qbi / up, invDed: X.invInterestDed / up, fed: part("fedIncomeTax"), niit: part("niit"), il: part("ilTax"), total: Math.max(part("total"), 0),
+          agi: X.agi / up, marg: X.margOrd, passiveCF: cf.passive, invCF: cf.inv, qbiCF: cf.qbi, nonpassive: X.nonpassive });
+        // Each column's share of the year's tax follows what it adds to taxable income.
+        const ord = X.margOrd / 100, share = { portfolio: Math.max(nonQual * ord + qual * X.margPref / 100 - (X.itemizing ? Math.min(mInt, Y.invDed) * ord : 0), 0), other: Math.max(cust, 0) * ord };
+        perProp.forEach((x) => { share[x.id] = Math.max(x.net, 0) * ord; });
+        const all = sum(Object.values(share));
+        Object.entries(share).forEach(([id, v]) => { Y.ent[id] = all ? (Y.total * v) / all : id === "other" ? Y.total : 0; });
       });
       const byMonth = rows.map(() => 0);
       if (asm.taxTiming === "quarterly") {
@@ -490,7 +484,7 @@
     flow.forEach((pv) => { if (pv.est && !(deals && deals.schedule[pv.id])) star[pv.id] = { inc: !!pv.est.star.rent, opex: !!pv.est.star.opex }; });
     counted.forEach((d) => { if (d.estPayment) (star[d.secures] = star[d.secures] || {}).principal = true; });
     const M = { portfolioOn: on("portfolio") || income.parts.length > 0, star, income, moved, leftYield, held, choices, partial, counted, usedUp: moved ? rows.find((r) => r.ym > moved.ym && r.dealDraw > 0 && r.leftover < 0.5) || null : null, flow, asm, months, rows, tax: tx, props, homes, plannedProps, deals, soon, debts: debtToday, assets, totalAssets, totalDebt, netWorth: totalAssets - totalDebt,
-      mv0, inc0, incBasis, pos, PT, R, custom, startYM };
+      mv0, inc0, incBasis, pos, taxed: !!TX, invShare, custom, startYM };
     // Today's totals follow the balance sheet (rows removed there, Plaid accounts and manual entries added there).
     if (window.BSBalance && ctx.balance) {
       try { const T = window.BSBalance.compute(M); M.totalAssets = T.totalAssets; M.totalDebt = T.totalLiab; M.netWorth = T.netWorth; M.otherAssets = T.totalAssets - (mv0 + (pos && pos.cash > 0 ? pos.cash : 0)) - sum(props.concat(homes), (p) => p.value || 0) - (asm.startCash || 0);
@@ -572,7 +566,7 @@
     if (window.BSDeals && BS) { const pd = window.BSDeals.overview(M, T); if (pd) s.append(pd); }
 
     // Next 12 months by entity
-    s.append(section(`Cash flow, ${ymLabel(M.months[0])} – ${ymLabel(M.months[Math.min(11, M.months.length - 1)])}`, "Projected from today's holdings, the property ledgers or pro forma, and each loan's schedule. Taxes are estimated with the Income tab's rates; rental income is treated as " + (M.asm.rentalTax === "passive" ? "passive (losses carried forward)." : "able to offset other income.")));
+    s.append(section(`Cash flow, ${ymLabel(M.months[0])} – ${ymLabel(M.months[Math.min(11, M.months.length - 1)])}`, "Projected from today's holdings, the property ledgers or pro forma, and each loan's schedule. Taxes follow the Tax Plan's method and the profile on the Inputs page."));
     s.append(stmtTable(M, Y1));
     if (starred(M)) s.append(h("p", { class: "note" }, "* Rests on an estimate. Each one is listed at the bottom of the Cash Flow tab."));
     s.append(h("p", { class: "note" }, h("a", { href: "#cashflow", class: "dark-link" }, "Open the Cash Flow tab"), " to change the assumptions and see every year of the forecast."));
@@ -731,6 +725,7 @@
         window.BSInclude.changed() ? h("button", { type: "button", class: "link-button", onclick: () => { window.BSInclude.reset(); rerender(); } }, "Back to the default") : null),
       h("p", { class: "note" }, "Every total, chart and tax figure on this page follows these choices, and so does the Income page. A building left out takes its loans and any planned refinance with it.")));
     const gaps = [];
+    if (!M.taxed) gaps.push("Taxes: the tax profile didn't load, so no tax is counted. Reload the page.");
     if (M.portfolioOn && !M.inc0) gaps.push("No investment income is counted: the balance sheet has no brokerage account with a value.");
     M.flow.filter((p) => !p.gross && !p.opex && !(M.deals && M.deals.schedule[p.id])).forEach((p) => gaps.push(`${p.name} has no rent or expenses on file, so it adds nothing to income or costs. Add them on the building's tab.`));
     M.counted.filter((d) => !(d.rate > 0) && d.balance > 0).forEach((d) => gaps.push(`${d.name} (${usd(d.balance)}) has no interest rate, so its payments aren't counted. Enter the rate on the Overview's balance sheet.`));
@@ -837,18 +832,30 @@
     }
 
     // Taxes
-    s.append(section("Estimated taxes by year", `Portfolio distributions taxed at ${pct(M.PT.rate)} (${M.PT.basis}). Margin interest is deducted against investment income. Rental income is taxed after mortgage interest and depreciation${asm.rentalTax === "passive" ? "; a rental loss is carried forward against future rental income" : "; rental losses reduce other taxable income"}.`));
+    const law = taxInputs() && taxInputs().params.year;
+    s.append(section("Estimated taxes by year", h("span", {}, `Worked out the way the Tax Plan does it: federal brackets and deductions (${law || ""} law, held flat), the 3.8% net investment income tax and Illinois, on what's counted here. Filing status, real estate professional status and the other settings are on the `, h("a", { href: "#inputs", class: "dark-link" }, "Inputs"), " page.")));
     const TY = taxYears.map((y) => M.tax.byYear[y]);
-    const tline = (label, get, cls) => ({ label, _class: cls, vals: TY.map(get), tot: sum(TY, get) });
-    s.append(table([{ label: "", get: (r) => r.label }, ...TY.map((t, i) => ({ label: t.months < 12 ? `${t.year}*` : t.year, num: 1, get: (r) => (r.pctRow ? pct(r.vals[i]) : usd(r.vals[i])), raw: (r) => r.vals[i] })), { label: "Total", num: 1, get: (r) => (r.pctRow ? "" : usd(r.tot)), raw: (r) => r.tot }], [
-      tline("Portfolio distributions", (t) => t.port), tline("Tax on distributions", (t) => t.portTax),
-      tline("Margin interest deduction (tax saved)", (t) => -t.intSave),
-      tline("Rental income after interest and depreciation", (t) => t.rentalNet),
-      ...(asm.rentalTax === "passive" ? [tline("Passive loss carried at year end", (t) => t.carryEnd)] : []),
-      tline("Tax on rental income", (t) => t.rentalTax),
-      ...(TY.some((t) => t.custTax) ? [tline("Tax on other cash flows", (t) => t.custTax)] : []),
+    const tline = (label, get, cls) => ({ label, _class: cls, vals: TY.map(get), tot: sum(TY, get) }), any = (get) => TY.some((t) => Math.abs(get(t) || 0) > 0.5);
+    s.append(table([{ label: "", get: (r) => r.label }, ...TY.map((t, i) => ({ label: t.months < 12 ? `${t.year}*` : t.year, num: 1, get: (r) => usd(r.vals[i]), raw: (r) => r.vals[i] })), { label: "Total", num: 1, get: (r) => usd(r.tot), raw: (r) => r.tot }], [
+      tline("Portfolio distributions", (t) => t.port),
+      tline("Rent after expenses and interest", (t) => t.rentalNet + t.dep), tline("Depreciation", (t) => -t.dep),
+      ...(any((t) => t.cust) ? [tline("Other taxable cash flows", (t) => t.cust)] : []),
+      tline("Standard or itemized deductions", (t) => -t.deduction), ...(any((t) => t.qbi) ? [tline("20% rental income (QBI) deduction", (t) => -t.qbi)] : []),
+      tline("Taxable income", (t) => t.taxable, "sum"),
+      tline("Federal income tax", (t) => t.fed), tline("3.8% net investment income tax", (t) => t.niit), tline("Illinois tax", (t) => t.il),
       tline("Estimated taxes", (t) => t.total, "total"),
     ]));
+    const T0 = taxInputs() && taxInputs().inputs.tax, tn = [], noDep = M.flow.filter((p) => (p.gross || p.opex) && !TY.some((t) => t.perProp.some((x) => x.id === p.id && x.dep > 0)));
+    if (T0) {
+      if (noDep.length) tn.push(`${noDep.map((p) => p.name).join(" and ")}: no depreciation is counted, because the building's cost isn't on file. That makes the tax too high. Add it on the Inputs page, or upload the building tax file.`);
+      if (!T0.reps) tn.push("Jen isn't marked as a real estate professional on the Inputs page, so rent also pays the 3.8% tax and rental losses only offset rent.");
+      if (!T0.rentalQbi) tn.push("The 20% rental income (QBI) deduction is off on the Inputs page.");
+      else if (any((t) => t.qbiCF)) tn.push(`No 20% rental income (QBI) deduction until the QBI losses carried in from earlier years are used up.`);
+      if (any((t) => t.traced)) tn.push(`${usd(sum(TY, (t) => t.traced))} of mortgage interest is traced to the portfolio, so it comes off investment income instead of rent. ${usd(sum(TY, (t) => t.invDed))} of it can be used against these distributions; ${usd(TY[TY.length - 1].invCF)} carries forward.`);
+      if (any((t) => t.passiveCF)) tn.push(`${usd(TY[TY.length - 1].passiveCF)} of rental losses carries forward at the end.`);
+      tn.push("Capital gains and losses aren't in this forecast; the Tax Plan has them.");
+    }
+    if (tn.length) s.append(h("ul", { class: "jason" }, tn.map((t) => h("li", {}, t))));
 
     // Custom cash flows
     s.append(itemsEditor(M, rerender));
@@ -879,7 +886,7 @@
       ...(M.deals ? M.deals.notes.map((t) => h("li", {}, t)).concat(M.deals.deals.filter((d) => d.status !== "closed").map((d) => h("li", {}, `Planned: ${d.name}, from ${fmtDate(d.closeDate)}. Its loan proceeds, price and fix-up money are in the cash, Schwab and net worth figures, not in after-tax cash flow.`))) : []),
       ...(M.moved ? [h("li", {}, `Left after the planned deals: ${usd(M.moved.toSchwab)} moves into Schwab in ${ymLabel(M.moved.ym)}. It's assumed to earn ${M.leftYield.toFixed(2)}%* a year. Fix-up costs are assumed to be paid from it first*, then from rent and other cash${M.usedUp ? `; it runs out in ${ymLabel(M.usedUp.ym)}` : ""}. Change this under Assumptions, or on the purchase's card on Planned Deals.`)] : []),
       h("li", {}, `Loans: ${M.counted.length} counted. Amortizing loans follow their schedules${asm.refiBalloons ? "; balloons are assumed refinanced on the same terms" : "; balloons are paid in full when due"}. Floating rates ${asm.fedShift ? `move ${asm.fedShift > 0 ? "+" : ""}${asm.fedShift}% from` : "stay at"} today's Fed Funds level.`),
-      h("li", {}, `Taxes: Income tab rates (${pct(M.R.ordinary)} ordinary all-in). Taxes are ${asm.taxTiming === "quarterly" ? "paid as quarterly estimates in April, June, September and January" : "set aside evenly each month"}. These are estimates of the tax on these sources only, not a full return.`)));
+      h("li", {}, `Taxes: the Tax Plan's method, on what's counted here. They're ${asm.taxTiming === "quarterly" ? "paid as quarterly estimates in April, June, September and January" : "set aside evenly each month"}. These are estimates of the tax on these sources only, not a full return.`)));
 
     root.replaceChildren(s);
     window.scrollTo({ top: keepY });
@@ -914,8 +921,6 @@
         pick("refiBalloons", "Balloon payments", [[true, "Refinance on the same terms"], [false, "Pay in full when due"]])),
       h("h4", { class: "inc-head" }, "Taxes and cash"),
       h("div", { class: "tax-form" },
-        pick("rentalTax", "Rental income", [["passive", "Passive: losses carried forward"], ["offset", "Losses offset other income"]]),
-        numIn("priorPassiveLoss", "Suspended passive losses from prior years $", "100"),
         pick("taxTiming", "Tax timing", [["monthly", "Set aside each month"], ["quarterly", "Quarterly estimates"]]),
         pick("dealCashTo", "Cash left after planned deals", [["schwab", "Goes into Schwab"], ["cash", "Keep as cash"]], "Once the purchase closes"),
         numIn("startCash", "Other cash on hand today $", "1000")),
