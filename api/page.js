@@ -82,7 +82,7 @@ function uploadPage(email) {
           <div class="ftype"><h4>1. Transactions <span class="tag req">Required</span></h4>
             <p class="where">Accounts → History → Transactions. Date range: <em>Previous 4 years</em> (or year to date) → Export.</p>
             <p>Every deposit, withdrawal, trade, distribution and margin-interest charge. Drives both return measures, income and the wash-sale dates. Overlapping exports merge without double-counting.</p>
-            <p class="where">Recognized by the columns <code>Date, Action, Symbol, Description, Amount</code>.</p>
+            <p class="where">Recognized by the columns <code>Date, Action, Symbol, Description, Amount</code>, or by <code>Transactions for account …</code> from Schwab's advisor platform.</p>
             <p class="status" id="st-transactions"></p></div>
           <div class="ftype"><h4>2. Positions <span class="tag req">Required</span></h4>
             <p class="where">Accounts → Positions → Export. Best on the last business day of the month.</p>
@@ -107,6 +107,11 @@ function uploadPage(email) {
             <p>Not needed: income is already calculated from Transactions. Keep it as a cross-check against Schwab's own totals.</p>
             <p class="where">Recognized by the first line <code>Investment Income</code>.</p>
             <p class="status" id="st-income"></p></div>
+          <div class="ftype"><h4>Cost Basis <span class="tag">Optional</span></h4>
+            <p class="where">Schwab's advisor platform → Cost Basis, with the lots shown → Export.</p>
+            <p>Every open lot, with its date and cost. The site already reads these each day; this updates them right away. It doesn't include past sales.</p>
+            <p class="where">Recognized by <code>CostBasis for Single Account</code> near the top.</p>
+            <p class="status" id="st-lots"></p></div>
           <div class="ftype"><h4>7. 5100 Main report workbook <span class="tag">When it changes</span></h4>
             <p class="where">The <em>5100 Main Equity Strip REPORT</em> Excel workbook (.xlsx).</p>
             <p>Replaces the workbook tabs on the home page (The Report, Income &amp; Worth It, and everything under Other). The previous version is kept, and the workbook is filed in Documents.</p>
