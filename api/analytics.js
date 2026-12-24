@@ -23,7 +23,7 @@ export default async function handler(req, res) {
     portfolioAccountId = acct ? acct.id : null;
     // A Plaid holding whose distributions were never read isn't one that pays nothing; the forecast treats them differently.
     if (portfolio.positions && portfolio.positions.source === "plaid") portfolio.positions.holdings.forEach((h) => { if (!h.yield && !divs[h.symbol]) h.yieldUnknown = true; });
-    accounts = accountIncome(allAccounts(store), archive, divs);
+    accounts = accountIncome(allAccounts(store), archive, divs, undefined, portfolioAccountId);
   } catch (e) { console.error("other buys", e.message); }
   return res.status(200).json({ ...computeAnalytics(portfolio), accountIncome: accounts, portfolioAccountId });
 }
