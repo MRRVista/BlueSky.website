@@ -83,6 +83,10 @@
       "destination": "/api/work?r=leases"
     },
     {
+      "source": "/api/deals",
+      "destination": "/api/work?r=deals"
+    },
+    {
       "source": "/api/canvass",
       "destination": "/api/work?r=canvass"
     }
