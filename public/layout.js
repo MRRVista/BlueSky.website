@@ -119,6 +119,10 @@
 
   /* ---------------- applying the settings to the page on screen ---------------- */
   const moved = new WeakMap(), reworded = new WeakMap();
+  // A section moved out of a part of the page that redraws by itself leaves a marker there. Once that part is redrawn
+  // (with a fresh copy of the section) the marker is gone, and so is the use of the copy that was moved.
+  let away = [];
+  function leave(els, home) { const mark = document.createComment(""); home.insertBefore(mark, els[0]); away.push({ mark, els }); }
   function blockEl(b) {
     if (b.kind === "divider") { const hr = el("hr", "bsl-block bsl-divider"); return hr; }
     const d = el("div", `bsl-block bsl-${b.kind}`);
@@ -137,6 +141,7 @@
   function apply() {
     const sheet = report.querySelector(".sheet");
     if (!sheet) return;
+    away = away.filter((x) => { if (x.mark.isConnected) return true; x.els.forEach((n) => n.remove()); return false; });
     const P = L.pages[slug] || {}, A = L.pages.all || {};
     report.querySelectorAll(".bsl-block").forEach((n) => n.remove());
     report.querySelectorAll(".bsl-hidden").forEach((n) => n.classList.remove("bsl-hidden"));
@@ -154,12 +159,15 @@
       const done = moved.get(hd) || new Set(), key = JSON.stringify(m); if (done.has(key)) continue;
       const u = unit(hd), home = u[0].parentElement;
       if (m.at === "top" || m.at === "bottom") {
-        const a = m.at === "top" ? (home === sheet ? topSpot(sheet) : null) : null;
-        if (m.at === "top") { if (a) { if (!u.includes(a)) a.after(...u); } else home.prepend(...u); }
-        else { const meta = home.querySelector(":scope > .sheet-meta"); if (meta) meta.before(...u); else home.append(...u); }
+        if (home !== sheet) leave(u, home);
+        const a = topSpot(sheet), meta = sheet.querySelector(":scope > .sheet-meta");
+        if (m.at === "bottom") { if (meta) meta.before(...u); else sheet.append(...u); }
+        else if (!a) sheet.prepend(...u);
+        else if (!u.includes(a)) a.after(...u);
       } else {
         const to = findHead(m.target); if (!to) continue;
         const v = unit(to); if (v.some((x) => u.some((y) => y.contains(x)) || u.some((y) => x.contains(y)))) continue;
+        if (v[0].parentElement !== home) leave(u, home);
         if (m.at === "after") v[v.length - 1].after(...u); else v[0].before(...u);
       }
       done.add(key); moved.set(hd, done);

@@ -201,7 +201,7 @@
     const replaced = workTabs().find((t) => t.replaces === slug);
     if (replaced) { location.replace(`#${replaced.slug}`); return; }
     const alias = window.BSDash && window.BSDash.aliases && window.BSDash.aliases[slug];
-    if (alias) { location.replace(`#${alias}`); if (slug === "tax") setTimeout(() => { const t = document.getElementById("tax"); if (t) t.scrollIntoView(); }, 300); return; }
+    if (alias) { location.replace(`#${alias}`); if (slug === "tax") { let n = 0; const go = setInterval(() => { const t = document.getElementById("tax"); if (t) t.scrollIntoView(); if (t || ++n > 30) clearInterval(go); }, 300); } return; }
     const dashTab = analytics && window.BSDash && window.BSDash.tabs.find((t) => t.slug === slug);
     if (dashTab || (!slug && analytics && window.BSDash)) {
       const t = dashTab || window.BSDash.tabs[0];
@@ -239,7 +239,8 @@
     document.head.append(sc);
   }));
   const loadWork = Promise.all([loadScript("/props.js", window.BSProps), loadScript("/propx.js", window.BSPropX), loadScript("/workspace.js", window.BSWork), loadScript("/ai.js", window.BSAI), loadScript("/bsheet.js", window.BSBalance),
-    loadScript("/attention.js", window.BSAttention), loadScript("/wealth.js", window.BSWealth), loadScript("/split.js", window.BSSplit), loadScript("/inputs.js", window.BSInputs), loadScript("/txns.js", window.BSTxns), loadScript("/canvass.js", window.BSCanvass), loadScript("/deals.js", window.BSDeals), loadScript("/buildings.js", window.BSBuildings), loadScript("/layout.js", window.BSLayout).then(() => window.BSLayout && window.BSLayout.load())]);
+    loadScript("/attention.js", window.BSAttention), loadScript("/wealth.js", window.BSWealth), loadScript("/split.js", window.BSSplit), loadScript("/inputs.js", window.BSInputs), loadScript("/txns.js", window.BSTxns), loadScript("/canvass.js", window.BSCanvass), loadScript("/deals.js", window.BSDeals), loadScript("/buildings.js", window.BSBuildings), loadScript("/include.js", window.BSInclude), loadScript("/income.js", window.BSIncome),
+    loadScript("/layout.js", window.BSLayout).then(() => window.BSLayout && window.BSLayout.load())]);
 
   // The AI Assistant saved something: reload the data behind the affected tabs.
   window.addEventListener("bs:data-changed", (e) => {

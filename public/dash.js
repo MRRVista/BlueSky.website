@@ -1038,23 +1038,27 @@
       check("dedInt", "Deduct margin interest (Form 4952, itemizing)"));
   }
 
-  function renderIncome(root, A) {
-    const rerender = () => renderIncome(root, A);
+  let incSeq = 0;
+  async function renderIncome(root, A) {
+    const mine = ++incSeq, rerender = () => renderIncome(root, A);
     const w = pickWindow(A, "cash");
     if (!w) return unavailable(root, "Income", A, "cash", rerender);
+    if (!root.querySelector("[data-page=income]")) root.replaceChildren(sheet("Income", "Loading…"));
+    // The buildings come from the same model as their own tabs; without it the page still shows the Schwab account.
+    let snap = null, inputs = null;
+    try { [snap, inputs] = await Promise.all([window.BSWealthModel.snapshot(), window.BSInputs ? window.BSInputs.load().then((d) => d.inputs).catch(() => null) : null]); if (!snap.ctx.props) snap = null; }
+    catch (e) { console.error("income sources", e); }
+    if (mine !== incSeq || location.hash !== "#income") return; // another tab or period was opened meanwhile
     const from = w.cashStart, to = w.cashEnd || w.end;
-    const items = A.income.items.filter((x) => x.d > from && x.d <= to);
-    const inc = items.filter((x) => x.k !== "Margin interest");
-    const mint = items.filter((x) => x.k === "Margin interest");
-    const total = sum(inc, (x) => x.a), interestPaid = sum(mint, (x) => x.a);
     const monthsSpan = Math.max(1, (new Date(to) - new Date(from)) / (30.4375 * 864e5));
-    const months = [...new Set(items.map((x) => x.d.slice(0, 7)))].sort();
-    const cats = [...new Set(inc.map((x) => x.k))];
+    const all = window.BSIncome.sources(A, snap, inputs), isOn = (x) => window.BSInclude.isOn(x.id, x.on);
 
-    const s = sheet("Income", "Distributions and interest received, gross and net of estimated taxes, by month, fund and tax character. Taxes are estimates from the assumptions below, using each payment's character as Schwab reports it today; final character comes on the 1099.");
+    const s = sheet("Income", "Rent from each building and distributions from the Schwab after-tax account, before and after operating expenses, interest and estimated taxes. Tick what to count in the roll-up below; everything on the page follows. Fund taxes use each payment's character as Schwab reports it today; final character comes on the 1099.");
+    s.dataset.page = "income";
     s.append(periodBar(A, "cash", rerender));
-    const kpiBox = h("div");
-    s.append(kpiBox);
+    if (!snap) s.append(h("p", { class: "note warn-text" }, "The buildings and other accounts couldn't be loaded, so only the Schwab account is shown. Refresh to try again."));
+    const kpiBox = h("div"), rollBox = h("div");
+    s.append(kpiBox, section(`Roll-up, ${w.label}`, "Ticked rows count in the totals and in everything below. Your choice stays while this browser tab is open."), rollBox);
 
     const det = h("details", { class: "bm-details" });
     const sumEl = h("summary", {});
@@ -1063,91 +1067,127 @@
     det.append(taxForm(() => paintCbs.forEach((f) => f())));
     s.append(section("Tax assumptions"), det);
 
-    if (w.clamped || w.key === "ITD") s.append(h("p", { class: "note" }, `Shown from inception (${fmtDate(A.inception && A.inception.date)}). The tax picture at the bottom covers the full calendar year, including January and February.`));
+    if (w.clamped || w.key === "ITD") s.append(h("p", { class: "note" }, `Shown from inception (${fmtDate(A.inception && A.inception.date)}), for the buildings too, so every row covers the same dates.`));
 
     const palette = [C.green, C.navy, C.gold, C.haze, C.bronze, C.grey, C.sky];
     const { box, canvas } = chartBox(320);
-    s.append(section("Income by month, gross and net of estimated taxes", "Bars are gross income by tax character; the line is what's left after estimated taxes."), box);
-    const monthTbl = h("div"), fundTbl = h("div"), charTbl = h("div");
-    s.append(monthTbl);
-    s.append(section(`Income by fund, ${w.label}`), fundTbl);
-    s.append(section(`Income by tax character, ${w.label}`), charTbl);
+    s.append(section("Income by month", "Bars are gross income; the line is what's left after operating expenses, interest and estimated taxes."), box);
+    const monthTbl = h("div"), bldgBox = h("div"), fundBox = h("div"), schwabBox = h("div");
+    s.append(monthTbl, bldgBox, fundBox, schwabBox);
     let chart = null;
 
     const paint = () => {
       const r = taxRates();
       sumEl.textContent = rateText();
-      const tax = sum(inc, (x) => itemTax(x, r));
-      const intSave = -sum(mint, (x) => itemTax(x, r)); // positive saving
-      const net = total - tax;
-      const intAfter = interestPaid + intSave; // negative
+      const rows = window.BSIncome.compute(all, isOn, from, to, r, itemTax), on = rows.filter((x) => x.on);
+      const T = { gross: 0, costs: 0, interest: 0, tax: 0, saved: 0, net: 0 };
+      on.forEach((x) => Object.keys(T).forEach((k) => { T[k] += x.t[k]; }));
+      const bl = on.filter((x) => x.src.kind === "building"), ac = on.filter((x) => x.src.kind === "account");
+      const star = (f) => (on.some(f) ? "*" : ""), sG = star((x) => x.star.gross), sC = star((x) => x.star.costs), sAny = sG || sC;
+      const part = (list, k) => sum(list, (x) => x.t[k]);
       kpiBox.replaceChildren(kpis([
-        { label: `Income, gross, ${w.label}`, value: usd(total), sub: `${fmtDate(addDaysIso(from, 1))} – ${fmtDate(to)}`, lead: true },
-        { label: "Estimated taxes on income", value: usd(-tax), sub: `${pct(total ? tax / total : 0, 1)} effective` },
-        { label: "Income, net of taxes", value: usd(net), sub: `${usd(net / monthsSpan)} a month`, lead: true },
-        { label: "Margin interest, after tax", value: usd(intAfter), sub: `${usd(interestPaid)} paid${intSave ? `, ${usd(intSave)} tax saving` : ""}` },
-        { label: "Net of taxes and margin interest", value: usd(net + intAfter), sub: `${usd((net + intAfter) / monthsSpan)} a month` },
+        { label: `Income, gross, ${w.label}`, value: usd(T.gross) + sG, sub: bl.length && ac.length ? `${usd(part(bl, "gross"))} rent, ${usd(part(ac, "gross"))} distributions` : `${fmtDate(addDaysIso(from, 1))} – ${fmtDate(to)}`, lead: true },
+        ...(bl.length ? [{ label: "Building operating expenses", value: usd(-T.costs) + sC, sub: `${usd(part(bl, "gross") - T.costs)}${sAny} net operating income` }] : []),
+        { label: "Interest", value: usd(-T.interest), sub: bl.length ? `${usd(part(bl, "interest"))} mortgages, ${usd(part(ac, "interest"))} margin` : "margin interest paid" },
+        { label: "Estimated taxes", value: usd(-T.tax) + sAny, sub: T.saved > 0.5 ? `after ${usd(T.saved)} saved by deducting ${bl.length ? "investment" : "margin"} interest` : `${pct(T.gross ? T.tax / T.gross : 0, 1)} of gross income` },
+        { label: "Left after costs, interest and taxes", value: usd(T.net) + sAny, sub: `${usd(T.net / monthsSpan)} a month`, lead: true },
       ]));
 
-      const rows = months.map((m) => {
-        const mi = inc.filter((x) => x.d.startsWith(m)), mm = mint.filter((x) => x.d.startsWith(m));
-        const g = sum(mi, (x) => x.a), t = sum(mi, (x) => itemTax(x, r)), ip = sum(mm, (x) => x.a), is = -sum(mm, (x) => itemTax(x, r));
-        const byK = {}; mi.forEach((x) => { byK[x.k] = (byK[x.k] || 0) + x.a; });
-        return { m, g, t, n: g - t, ip, is, all: g - t + ip + is, byK };
-      });
+      const S = (x, k) => (x.star && x.star[k] ? "*" : ""), any = (x) => (x.star && (x.star.gross || x.star.costs) ? "*" : "");
+      const val = (x, v, mark = "") => (x.src && x.src.why ? "—" : usd(v) + mark);
+      const focused = document.activeElement, focusId = focused && rollBox.contains(focused) && focused.closest("tr") ? focused.closest("tr").dataset.src : null;
+      const tbl = table([
+        { label: "Counted", get: (x) => (x.total ? h("strong", {}, "Total of what's ticked") : window.BSInclude.box(x.src.id, x.src.name, x.src.on, paint, x.src.why)) },
+        { label: "Income, gross", num: 1, get: (x) => val(x, x.t.gross, S(x, "gross")) },
+        { label: "Operating expenses", num: 1, get: (x) => (x.src && x.src.kind === "account" ? "—" : val(x, -x.t.costs, S(x, "costs"))), raw: (x) => -x.t.costs },
+        { label: "Interest", num: 1, get: (x) => val(x, -x.t.interest), raw: (x) => -x.t.interest },
+        { label: "Est. taxes", num: 1, get: (x) => val(x, -x.t.tax, any(x)), raw: (x) => -x.t.tax },
+        { label: "Left over", num: 1, get: (x) => h("strong", {}, val(x, x.t.net, any(x))), raw: (x) => x.t.net },
+        { label: "A month", num: 1, get: (x) => val(x, x.t.net / monthsSpan, any(x)), raw: (x) => x.t.net },
+      ], rows.map((x) => ({ ...x, _class: x.on ? null : "inc-off" })).concat([{ total: true, _class: "total", t: T, star: { gross: !!sG, costs: !!sC } }]));
+      [...tbl.querySelectorAll("tbody tr")].forEach((tr, i) => { if (rows[i]) tr.dataset.src = rows[i].src.id; });
+      const notes = [];
+      if (rows.some((x) => x.star.gross || x.star.costs)) notes.push("* Includes estimates the bank doesn't show or nobody has confirmed. Each one is listed on the building's own tab, where you can replace it.");
+      if (rows.some((x) => x.src.kind === "building")) notes.push("Mortgage interest is today's balance at today's rate for the days shown. Loan principal isn't taken off, because it pays down debt.");
+      const cap = rows.filter((x) => x.capital > 0.5); if (cap.length) notes.push(`Not taken off: capital work and leasing commissions of ${cap.map((x) => `${usd(x.capital)} at ${x.src.name}`).join(" and ")}.`);
+      const nr = rows.filter((x) => x.src.noRate); if (nr.length) notes.push(`${nr.map((x) => x.src.name).join(" and ")} has a loan with no rate on file, so its interest is understated. Add the rate on the Overview.`);
+      const none = rows.filter((x) => x.src.kind === "building" && !x.t.gross); if (none.length) notes.push(`No rent is on file for ${none.map((x) => x.src.name).join(" and ")} in this period.`);
+      if (rows.some((x) => x.src.sheltered && !x.src.why)) notes.push("Income inside an IRA or other retirement account shows no tax because none is due while it stays there.");
+      if (rows.some((x) => x.src.why)) notes.push("Accounts that can't be ticked have no dated income on file. They need a Plaid connection that shares their transactions.");
+      const reset = window.BSInclude.changed() ? h("div", { class: "toolbar" }, h("button", { type: "button", class: "link-button dark", onclick: () => { window.BSInclude.reset(); paint(); } }, "Back to the default: every building and the Schwab after-tax account")) : null;
+      rollBox.replaceChildren(tbl, ...(reset ? [reset] : []), ...notes.map((n) => h("p", { class: "note" }, n)));
+      if (focusId) { const tr = [...rollBox.querySelectorAll("tr")].find((x) => x.dataset.src === focusId), i = tr && tr.querySelector("input"); if (i) i.focus(); }
+
+      // By month: stacked by source, or by tax character when a single account is counted.
+      const months = [...new Set(on.flatMap((x) => Object.keys(x.by)))].sort();
+      const mr = months.map((m) => { const o = { m }; Object.keys(T).forEach((k) => { o[k] = sum(on, (x) => (x.by[m] ? x.by[m][k] : 0)); }); o.star = { gross: on.some((x) => x.star.gross && (x.src.proforma || x.starMonths.has(m))), costs: false }; return o; });
+      const inc = ac.flatMap((x) => x.items.filter((i) => i.k !== "Margin interest").map((i) => ({ ...i, tax: x.src.sheltered ? 0 : itemTax(i, r), sheltered: x.src.sheltered })));
+      const bars = on.length === 1 && ac.length === 1
+        ? [...new Set(inc.map((x) => x.k))].map((k) => ({ label: k, data: months.map((m) => sum(inc.filter((x) => x.k === k && x.d.startsWith(m)), (x) => x.a)) }))
+        : on.map((x) => ({ label: x.src.name, data: months.map((m) => (x.by[m] ? x.by[m].gross : 0)) }));
       if (chart) chart.destroy();
       chart = draw(canvas, {
         type: "bar",
-        data: { labels: rows.map((x) => monthLabel(x.m)), datasets: [
-          ...cats.map((k, i) => ({ label: k, data: rows.map((x) => x.byK[k] || 0), backgroundColor: palette[i % palette.length], stack: "i" })),
-          { type: "line", label: "Net of estimated taxes", data: rows.map((x) => x.n), borderColor: C.red, backgroundColor: C.red, borderWidth: 2.5, pointRadius: 3, order: -1 },
+        data: { labels: mr.map((x) => monthLabel(x.m)), datasets: [
+          ...bars.map((b, i) => ({ ...b, backgroundColor: palette[i % palette.length], stack: "i" })),
+          { type: "line", label: "Left over", data: mr.map((x) => x.net), borderColor: C.red, backgroundColor: C.red, borderWidth: 2.5, pointRadius: 3, order: -1 },
         ] },
         options: { responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
-          plugins: { tooltip: { filter: (c) => !!c.raw, callbacks: { label: (c) => `${c.dataset.label}: ${usd(c.raw)}`, afterBody: (its) => { if (!its.length) return []; const x = rows[its[0].dataIndex]; return [`Gross ${usd(x.g)}, est. tax ${usd(-x.t)}, net ${usd(x.n)}`]; } } } },
+          plugins: { tooltip: { filter: (c) => !!c.raw, callbacks: { label: (c) => `${c.dataset.label}: ${usd(c.raw)}` } } },
           scales: { x: { stacked: true }, y: { stacked: true, ticks: { callback: moneyTick } } } },
       });
-      const tt = { g: sum(rows, (x) => x.g), t: sum(rows, (x) => x.t), n: sum(rows, (x) => x.n), ip: sum(rows, (x) => x.ip), is: sum(rows, (x) => x.is), all: sum(rows, (x) => x.all) };
-      monthTbl.replaceChildren(table([
+      monthTbl.replaceChildren(months.length ? table([
         { label: "Month", get: (x) => (x.total ? h("strong", {}, "Total") : monthLabel(x.m)) },
-        { label: "Income, gross", num: 1, get: (x) => usd(x.g) },
-        { label: "Est. taxes", num: 1, get: (x) => usd(-x.t), raw: (x) => -x.t },
-        { label: "Income, net of taxes", num: 1, get: (x) => usd(x.n) },
-        { label: "Margin interest", num: 1, get: (x) => usd(x.ip), raw: (x) => x.ip },
-        { label: "Tax saving on interest", num: 1, get: (x) => (x.is ? usd(x.is) : "—") },
-        { label: "Net after interest and taxes", num: 1, get: (x) => usd(x.all), raw: (x) => x.all },
-      ], rows.concat([{ ...tt, total: true, _class: "sum" }])));
+        ...(on.length > 1 ? on.map((o) => ({ label: o.src.name, num: 1, get: (x) => usd(x.total ? o.t.gross : o.by[x.m] ? o.by[x.m].gross : 0) + (o.star.gross && (x.total || o.src.proforma || o.starMonths.has(x.m)) ? "*" : "") })) : []),
+        { label: "Income, gross", num: 1, get: (x) => usd(x.gross) + S(x, "gross") },
+        ...(bl.length ? [{ label: "Operating expenses", num: 1, get: (x) => usd(-x.costs), raw: (x) => -x.costs }] : []),
+        { label: "Interest", num: 1, get: (x) => usd(-x.interest), raw: (x) => -x.interest },
+        { label: "Est. taxes", num: 1, get: (x) => usd(-x.tax), raw: (x) => -x.tax },
+        { label: "Left over", num: 1, get: (x) => usd(x.net), raw: (x) => x.net },
+      ], mr.concat([{ ...T, total: true, _class: "sum", star: { gross: !!sG } }])) : h("p", { class: "note" }, on.length ? "Nothing came in during this period." : "Nothing is ticked. Tick at least one property or account in the roll-up above."));
 
-      const bySym = {};
-      inc.forEach((x) => { const k = x.s || "(cash)"; bySym[k] = bySym[k] || { symbol: k, amount: 0, tax: 0 }; bySym[k].amount += x.a; bySym[k].tax += itemTax(x, r); });
-      const fr = Object.values(bySym).sort((a, b) => b.amount - a.amount);
-      fundTbl.replaceChildren(table([
-        { label: "Fund", get: (x) => (x.total ? h("strong", {}, "Total") : x.symbol) },
-        { label: "Received, gross", num: 1, get: (x) => usd(x.amount, 2) },
-        { label: "Share", num: 1, get: (x) => pct(total ? x.amount / total : 0, 1) },
-        { label: "Est. taxes", num: 1, get: (x) => usd(-x.tax, 2), raw: (x) => -x.tax },
-        { label: "Net of taxes", num: 1, get: (x) => usd(x.amount - x.tax, 2) },
-        { label: "Effective rate", num: 1, get: (x) => pct(x.amount ? x.tax / x.amount : 0, 1) },
-      ], fr.concat([{ total: true, _class: "sum", amount: total, tax }])));
+      bldgBox.replaceChildren(...(bl.length ? [section("How the rent is taxed", "Rent less operating expenses, the rental share of mortgage interest and depreciation, at the ordinary rate. A loss at one building offsets profit at another that's counted; what's left over is carried forward and saves no tax now. The Tax Plan has the full-year picture."),
+        table([
+          { label: "", get: (x) => (x.total ? h("strong", {}, "Total") : x.src.name) },
+          { label: "Net operating income", num: 1, get: (x) => usd(x.t.gross - x.t.costs) + any(x), raw: (x) => x.t.gross - x.t.costs },
+          { label: "Mortgage interest, rental share", num: 1, get: (x) => usd(-(x.t.interest - x.invInterest)), raw: (x) => -(x.t.interest - x.invInterest) },
+          { label: "Depreciation", num: 1, get: (x) => usd(-x.dep), raw: (x) => -x.dep },
+          { label: "Taxable", num: 1, get: (x) => usd(x.taxable) + any(x), raw: (x) => x.taxable },
+          { label: "Interest traced to investments", num: 1, get: (x) => (x.invInterest > 0.5 ? usd(x.invInterest) : "—") },
+          { label: "Est. taxes", num: 1, get: (x) => usd(x.t.tax) + any(x) },
+        ], bl.concat([{ total: true, _class: "sum", star: { gross: !!sG, costs: !!sC }, t: { gross: part(bl, "gross"), costs: part(bl, "costs"), interest: part(bl, "interest"), tax: part(bl, "tax") }, invInterest: sum(bl, (x) => x.invInterest), dep: sum(bl, (x) => x.dep), taxable: sum(bl, (x) => x.taxable) }])),
+        ...(bl.some((x) => !x.dep) ? [h("p", { class: "note" }, `No depreciation is on file for ${bl.filter((x) => !x.dep).map((x) => x.src.name).join(" and ")}, so the tax shown is on the high side.`)] : [])] : []));
 
-      const byChar = {};
-      inc.forEach((x) => { byChar[x.k] = byChar[x.k] || { k: x.k, a: 0, tax: 0 }; byChar[x.k].a += x.a; byChar[x.k].tax += itemTax(x, r); });
-      const rateOf = (k) => (k === "Return of capital" ? 0 : k === "Qualified dividend" || k === "Capital gain distribution" ? r.qualified : k === CASH_DIV ? (1 - r.roc) * r.ordinary : r.ordinary);
-      charTbl.replaceChildren(table([
-        { label: "Character", get: (x) => (x.total ? h("strong", {}, "Total") : x.k) },
-        { label: "Amount, gross", num: 1, get: (x) => usd(x.a, 2) },
-        { label: "Share", num: 1, get: (x) => pct(total ? x.a / total : 0, 1) },
-        { label: "Tax rate used", num: 1, get: (x) => (x.total ? pct(total ? tax / total : 0, 1) : pct(rateOf(x.k), 1)) },
-        { label: "Est. taxes", num: 1, get: (x) => usd(-x.tax, 2), raw: (x) => -x.tax },
-        { label: "Net of taxes", num: 1, get: (x) => usd(x.a - x.tax, 2) },
-      ], Object.values(byChar).sort((a, b) => b.a - a.a).concat([{ total: true, _class: "sum", a: total, tax }])));
+      const total = sum(inc, (x) => x.a), tax = sum(inc, (x) => x.tax);
+      const bySym = {}, byChar = {};
+      inc.forEach((x) => { const k = x.s || "(cash)"; bySym[k] = bySym[k] || { symbol: k, amount: 0, tax: 0 }; bySym[k].amount += x.a; bySym[k].tax += x.tax; });
+      inc.forEach((x) => { const k = x.sheltered ? "In a retirement account (not taxed now)" : x.k; byChar[k] = byChar[k] || { k, a: 0, tax: 0 }; byChar[k].a += x.a; byChar[k].tax += x.tax; });
+      fundBox.replaceChildren(...(inc.length ? [
+        section(`Distributions by fund, ${w.label}`, "Taxes here are before the saving from deducting margin interest."),
+        table([
+          { label: "Fund", get: (x) => (x.total ? h("strong", {}, "Total") : x.symbol) },
+          { label: "Received, gross", num: 1, get: (x) => usd(x.amount, 2) },
+          { label: "Share", num: 1, get: (x) => pct(total ? x.amount / total : 0, 1) },
+          { label: "Est. taxes", num: 1, get: (x) => usd(-x.tax, 2), raw: (x) => -x.tax },
+          { label: "Net of taxes", num: 1, get: (x) => usd(x.amount - x.tax, 2) },
+          { label: "Effective rate", num: 1, get: (x) => pct(x.amount ? x.tax / x.amount : 0, 1) },
+        ], Object.values(bySym).sort((a, b) => b.amount - a.amount).concat([{ total: true, _class: "sum", amount: total, tax }])),
+        section(`Distributions by tax character, ${w.label}`),
+        table([
+          { label: "Character", get: (x) => (x.total ? h("strong", {}, "Total") : x.k) },
+          { label: "Amount, gross", num: 1, get: (x) => usd(x.a, 2) },
+          { label: "Share", num: 1, get: (x) => pct(total ? x.a / total : 0, 1) },
+          { label: "Tax rate used", num: 1, get: (x) => pct(x.a ? x.tax / x.a : 0, 1) },
+          { label: "Est. taxes", num: 1, get: (x) => usd(-x.tax, 2), raw: (x) => -x.tax },
+          { label: "Net of taxes", num: 1, get: (x) => usd(x.a - x.tax, 2) },
+        ], Object.values(byChar).sort((a, b) => b.a - a.a).concat([{ total: true, _class: "sum", a: total, tax }]))] : []));
+      schwabBox.hidden = !on.some((x) => x.src.id === "portfolio");
     };
     paintCbs.push(paint);
-    paint();
 
     if (A.positions) {
       const up = A.positions.holdings.filter((x) => x.exDiv || x.payDate).sort((a, b) => (b.exDiv || "").localeCompare(a.exDiv || ""));
-      s.append(section("Latest declared distributions", `From the ${fmtDate(A.positions.asOf)} positions export.`));
-      s.append(table([
+      schwabBox.append(section("Latest declared distributions, Schwab account …965", `From the ${fmtDate(A.positions.asOf)} positions export.`), table([
         { label: "Fund", get: (r) => r.symbol },
         { label: "Last distribution / share", num: 1, get: (r) => usd(r.lastDiv, 4) },
         { label: "Ex-date", num: 1, get: (r) => fmtDate(r.exDiv) },
@@ -1155,9 +1195,9 @@
         { label: "Est. payment", num: 1, get: (r) => usd(r.lastDiv * r.quantity) },
       ], up));
     }
-
-    taxPicture(s, A, paintCbs);
+    taxPicture(schwabBox, A, paintCbs);
     root.replaceChildren(s);
+    paint();
   }
 
   /* ---------- calendar-year tax picture (bottom of the Income tab) ---------- */
@@ -1170,8 +1210,8 @@
     months.forEach((m) => Object.entries(m).forEach(([k, v]) => { if (k !== "month" && k !== "total") inc[k] = (inc[k] || 0) + v; }));
     const interestPaid = -sum(A.income.interestByMonth.filter((m) => m.month.startsWith(year)), (m) => m.interest);
 
-    s.append(h("h2", { class: "sub-head", id: "tax" }, `Tax picture, calendar ${year}`));
-    s.append(h("p", { class: "lede" }, `Full tax year: realized results ${fmtDate(R.from || year + "-01-01")} through ${fmtDate(R.to)} and all income received in ${year}, including the months before the ${fmtDate(A.inception && A.inception.date)} performance inception. An estimate to review with Jason, not tax advice; final character comes from the ${year} 1099.`));
+    s.append(h("h2", { class: "sub-head", id: "tax" }, `Tax picture, Schwab account …965, calendar ${year}`));
+    s.append(h("p", { class: "lede" }, `Full tax year: realized results ${fmtDate(R.from || year + "-01-01")} through ${fmtDate(R.to)} and all income received in ${year}, including the months before the ${fmtDate(A.inception && A.inception.date)} performance inception. The buildings aren't in this section; the Tax Plan covers everything together. An estimate to review with Jason, not tax advice; final character comes from the ${year} 1099.`));
     s.append(kpis([
       { label: "Net realized", value: usd(R.net), sub: `${usd(R.st)} short-term, ${usd(R.lt)} long-term`, lead: true },
       { label: "Realized gains", value: usd(R.gains) },

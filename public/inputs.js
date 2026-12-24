@@ -330,7 +330,7 @@
   /* ----- loans & rates ----- */
   function loansSection(root, L, D) {
     const wrap = h("div", { "data-sec": "Loans & rates" });
-    wrap.append(section("Loans & rates", L ? `Fed Funds target ${L.fed && L.fed.upper != null ? `${L.fed.lower}–${L.fed.upper}%` : "unavailable"}${L.fed && L.fed.overridden ? " (overridden on the Admin tab)" : " (live from the New York Fed)"}. Floating loans, including the Schwab margin loan, are priced as the Fed Funds upper bound plus the spread.` : "Loans couldn't be loaded."));
+    wrap.append(section("Loans & rates", L ? `Fed Funds target ${L.fed && L.fed.upper != null ? `${L.fed.lower}–${L.fed.upper}%` : "unavailable"}${L.fed && L.fed.overridden ? " (overridden on the Admin tab)" : ` (live from ${(L.feed && L.feed.feed) || "the Fed"})`}. Floating loans, including the Schwab margin loan, are priced as the Fed Funds upper bound plus the spread.` : "Loans couldn't be loaded."));
     if (!L) return wrap;
     const secOpts = [["", "—"], ["portfolio", "Portfolio"], ["other", "Other"]].concat((D.order || []).filter((id) => D.properties[id].status !== "archived" || L.loans.some((l) => l.secures === id)).map((id) => [id, D.properties[id].name]));
     const kinds = [["amortizing", "Amortizing"], ["interest-only", "Interest-only"], ["margin", "Margin"], ["line", "Line of credit"]];
