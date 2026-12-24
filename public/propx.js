@@ -302,25 +302,87 @@
     return out;
   }
   const openText = (k) => `Not counted yet: ${usd(k.open.in)} of deposits and ${usd(k.open.out)} of payments the site couldn't identify, over the last 12 months. Pick a category for each under To review, below, and the figures update.`;
-  function bankSection(p, pv, catType) {
-    const k = pv.bank, to = today().slice(0, 7), months = lastMonths(13);
+  // Fills what the bank can't show with an assumption, so the building's figures read as a full year. Every filled figure is
+  // marked * and listed with what was assumed; an amount entered in p.estimates replaces the assumption. The forecast doesn't use these.
+  const AMORT = 25, BIG_ONE_OFF = 15000;
+  function estimate(p, pv, cost = { interest: 0, principal: 0 }) {
+    const k = pv.bank, d = today(), cur = d.slice(0, 7);
+    if (!k || !k.rows.length) return null;
+    const set = p.estimates || {}, full = lastMonths(13).slice(1, -1), rows = [], notes = [];
+    const entered = (key) => (set[key] ? set[key].value : null);
+    const med = (a) => { const s = a.slice().sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+    const rentIn = (m) => sum(k.rows.filter((r) => r.income && r.date.slice(0, 7) === m), (r) => r.amount);
+    const paid = full.filter((m) => rentIn(m) > 0);
+    if (paid.length < 6) return null;
+    const usual = med(paid.map(rentIn)), odd = full.filter((m) => rentIn(m) > 1.8 * usual || rentIn(m) < 0.55 * usual);
+    // Where most months are alike, an odd one is smoothed. Where rent comes unevenly all year, it's counted as it came.
+    const steady = odd.length <= 3;
+    for (const m of full.concat([cur])) {
+      const got = rentIn(m), key = `rent:${m}`, own = entered(key), partial = m === cur;
+      const fill = steady && (partial ? got < usual : odd.includes(m));
+      if (own == null && !fill) continue;
+      const use = own != null ? own : usual;
+      rows.push({ date: `${m}-01`, category: "Rent", amount: use - got, income: true, capital: false, est: own == null });
+      notes.push({ key, label: `Rent, ${ymLabel(m)}`, used: use, bank: got, own: own != null, why: own != null ? "Entered by hand" : `Assumed to be a usual month. ${partial ? "The month isn't over." : got > usual ? "The rest is assumed to be back rent, a security deposit or other money that isn't this month's rent." : "The missing rent is assumed to be late or paid elsewhere, not a vacancy."}` });
+    }
+    const open = (p.review || []).filter((r) => !r.recognized && r.amount < 0 && !r.leave && !/income tax/.test(r.suggested.reason) && r.date > addMonths(d, -12) && r.date <= d);
+    const small = open.filter((r) => -r.amount < BIG_ONE_OFF), large = open.filter((r) => -r.amount >= BIG_ONE_OFF), smallSum = sum(small, (r) => -r.amount), ownCosts = entered("openCosts");
+    if (ownCosts != null) rows.push({ date: `${cur}-01`, category: "Unidentified costs", amount: ownCosts, income: false, capital: false, est: false });
+    else for (const r of small) rows.push({ date: r.date, category: "Unidentified costs", amount: -r.amount, income: false, capital: false, est: true });
+    if (small.length || ownCosts != null) notes.push({ key: "openCosts", label: "Unidentified costs", used: ownCosts != null ? ownCosts : smallSum, bank: smallSum, own: ownCosts != null, why: ownCosts != null ? "Entered by hand" : `${small.length} payment${small.length === 1 ? "" : "s"} the site couldn't identify, assumed to be building costs. Pick their categories under To review.` });
+    for (const r of large) rows.push({ date: r.date, category: "Unidentified large payments", amount: -r.amount, income: false, capital: true, est: true });
+    if (large.length) notes.push({ label: "Unidentified large payments", used: sum(large, (r) => -r.amount), bank: sum(large, (r) => -r.amount), why: `One-time payments of ${usd(BIG_ONE_OFF)} or more, assumed to be capital work and left out of net operating income. Pick their categories under To review.` });
+    // Last year's costs are the floor: what the bank doesn't show is assumed to have been paid some other way.
+    const costs = sum(k.rows.concat(rows).filter((r) => !r.income && !r.capital), (r) => r.amount), base = pv.b.opexAnnual || 0, ownGap = entered("opexGap");
+    const gap = ownGap != null ? ownGap : Math.max(0, base - costs);
+    if (gap > 0) for (const m of full.concat([cur])) rows.push({ date: `${m}-01`, category: "Costs not in the bank", amount: gap / 12, income: false, capital: false, est: ownGap == null });
+    if (gap > 0 || ownGap != null) notes.push({ key: "opexGap", label: "Costs not in the bank", used: gap, bank: 0, own: ownGap != null, why: ownGap != null ? "Entered by hand" : `Expenses are assumed to match the pro forma's ${usd(base)}, with the difference paid by card or from another account.` });
+    const broker = (p.review || []).filter((r) => r.recognized && r.suggested.category === "Leasing commissions" && r.date > addMonths(d, -12));
+    if (broker.length) { const t = sum(broker, (r) => -r.amount); notes.push({ label: "Leasing commissions", used: t, bank: t, assumedCategory: "Leasing commissions", why: "Payments to real estate brokers, assumed to be leasing commissions and left out of net operating income. Confirm or change them under To review." }); }
+    if (k.open.in > 0) notes.push({ label: "Unidentified deposits", used: 0, bank: k.open.in, why: "Assumed to be owner money or financing, so not counted as rent. Pick their categories under To review." });
+    // Debt: with no payment terms on file, the size of the bank payments says whether principal is being paid.
+    let ds = cost.interest + cost.principal, debtEst = false, debtWhat = cost.principal ? "debt service" : "interest only";
+    if (cost.interest > 0 && !cost.principal) {
+      const own = entered("amort"), monthly = (p.leftOut || {}).loanMonthly || 0, pays = monthly > (cost.interest / 12) * 1.1, years = own != null ? own : pays ? AMORT : 0, debts = pv.estDebt || {};
+      if (years > 0 && debts.balance > 0 && debts.rate > 0) { const i = debts.rate / 1200; ds = (12 * debts.balance * i) / (1 - Math.pow(1 + i, -12 * years)); debtWhat = "debt service"; }
+      debtEst = own == null;
+      notes.push({ key: "amort", unit: "years", label: "Loan payoff, years", used: years, bank: null, own: own != null, why: own != null ? `Entered by hand${own ? "" : " (0 means interest only)"}` : years ? `No payment terms are on file. Bank payments of about ${usd(monthly)} a month are more than the interest, so the loan is assumed to pay off over ${AMORT} years: ${usd(ds)} a year of principal and interest.` : `No payment terms are on file${monthly ? `, and bank payments of about ${usd(monthly)} a month don't show principal` : ""}, so the loan is assumed to be interest only.` });
+    }
+    const all = k.rows.concat(rows), tot = (f) => sum(all.filter(f), (r) => r.amount);
+    const gross = tot((r) => r.income), opex = tot((r) => !r.income && !r.capital), mark = (f) => (rows.some((r) => r.est && !r.capital && f(r)) ? "*" : "");
+    return { rows, notes, gross, opex, noi: gross - opex, ds, debtWhat, star: { rent: mark((r) => r.income), opex: mark((r) => !r.income), noi: mark(() => true), ds: debtEst ? "*" : "" } };
+  }
+  // Each assumption, with a box to put the real figure in its place.
+  function estimateNotes(p, pid, E, after) {
+    const save = (key, value) => fetch("/api/properties", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ op: "setEstimate", property: pid, key, value }) })
+      .then((r) => r.json().then((j) => { if (!r.ok || j.error) throw new Error(j.error || "That didn't save."); })).then(after).catch((e) => alert(e.message));
+    const show = (n, v) => (v == null ? "—" : n.unit ? (v ? String(v) : "interest only") : usd(v));
+    return [h("h4", { class: "inc-head" }, "* Estimated figures"), h("p", { class: "note" }, "Nobody has confirmed these. Type the real figure to replace one, or clear the box to go back to the estimate. Net worth and the cash-flow forecast don't use them."),
+      table([{ label: "Figure", get: (n) => n.label + (n.own ? "" : "*") }, { label: "Used here", num: 1, get: (n) => show(n, n.used) }, { label: "Bank shows", num: 1, get: (n) => show({}, n.bank) }, { label: "What was assumed", get: (n) => n.why },
+        { label: "Real figure", get: (n) => { if (!n.key) return ""; const box = input("number", n.own ? n.used : "", { step: n.unit ? "1" : "0.01", min: "0", style: "width:7.5rem;border:1px solid #b9c6d8;border-radius:4px;padding:0.3rem 0.5rem;background:#fff", "aria-label": `Real figure for ${n.label}` }); return h("span", { style: "display:flex;gap:0.6rem;align-items:center" }, box, h("button", { type: "button", class: "link-button dark", onclick: () => save(n.key, box.value) }, "Save")); } }], E.notes)];
+  }
+  function bankSection(p, pv, catType, E, pid, after) {
+    const k = E ? { ...pv.bank, rows: pv.bank.rows.concat(E.rows) } : pv.bank, to = today().slice(0, 7), months = lastMonths(13);
     const sec = section("Last 12 months, from the bank", `Rent and expenses by month${k.waiting.n ? `, including ${k.waiting.n} transactions the site recognized that nobody has confirmed yet` : ""}. Transfers between your own accounts and loan payments are left out.`);
-    const line = (label, f, cls) => ({ label, cls, v: months.map((m) => sum(k.rows.filter((r) => r.date.slice(0, 7) === m && f(r)), (r) => (r.income ? r.amount : -r.amount))), total: sum(k.rows.filter(f), (r) => (r.income ? r.amount : -r.amount)) });
+    const est = (f) => k.rows.some((r) => r.est && f(r));
+    const line = (label, f, cls) => ({ label, cls, starred: months.map((m) => est((r) => r.date.slice(0, 7) === m && f(r))), star: est(f), v: months.map((m) => sum(k.rows.filter((r) => r.date.slice(0, 7) === m && f(r)), (r) => (r.income ? r.amount : -r.amount))), total: sum(k.rows.filter(f), (r) => (r.income ? r.amount : -r.amount)) });
     const cats = (income, capital = false) => [...new Set(k.rows.filter((r) => r.income === income && r.capital === capital).map((r) => r.category))].map((c) => line(c, (r) => r.income === income && r.category === c)).sort((a, b) => Math.abs(b.total) - Math.abs(a.total));
     const lines = [...cats(true), line("Total income", (r) => r.income, "sum"), ...cats(false), line("Operating expenses", (r) => !r.income && !r.capital, "sum"), line("Net operating income", (r) => !r.capital, "sum")];
+    if (E && E.notes.some((n) => n.assumedCategory)) k.assumed = new Set(E.notes.map((n) => n.assumedCategory).filter(Boolean));
     const noiHere = lines[lines.length - 1].total;
-    lines.push(...cats(false, true));
-    if (k.rows.length) sec.append(table([{ label: "", get: (r) => r.label }, { label: "12 months", num: 1, get: (r) => h("strong", {}, usd(r.total)), raw: (r) => r.total }].concat(months.map((m, i) => ({ label: ymLabel(m), num: 1, get: (r) => (r.v[i] ? usd(r.v[i]) : "—"), raw: (r) => r.v[i] }))), lines.map((l) => ({ ...l, _class: l.cls }))),
+    lines.push(...cats(false, true).map((l) => (k.assumed && k.assumed.has(l.label) ? { ...l, star: true, starred: l.v.map((v) => v !== 0) } : l)));
+    if (k.rows.length) sec.append(table([{ label: "", get: (r) => r.label }, { label: "12 months", num: 1, get: (r) => h("strong", {}, usd(r.total) + (r.star ? "*" : "")), raw: (r) => r.total }].concat(months.map((m, i) => ({ label: ymLabel(m), num: 1, get: (r) => (r.v[i] || r.starred[i] ? usd(r.v[i]) + (r.starred[i] ? "*" : "") : "—"), raw: (r) => r.v[i] }))), lines.map((l) => ({ ...l, _class: l.cls }))),
       h("p", { class: "note" }, `The first and last months (${ymLabel(months[0])} and ${ymLabel(to)}) are partial.${k.rows.some((r) => r.capital) ? " Leasing commissions and capital work are listed under net operating income because they aren't operating expenses." : ""}`));
     // Full months with no rent on file are filled at the average of the months that have some, and labeled as an estimate.
     const full = months.slice(1, -1).concat(+today().slice(8, 10) >= 25 ? [to] : []), have = full.filter((m) => k.rows.some((r) => r.income && r.date.slice(0, 7) === m));
-    if (have.length >= 3 && have.length < full.length) {
+    if (!E && have.length >= 3 && have.length < full.length) {
       const avg = (f) => sum(k.rows.filter((r) => !r.capital && have.includes(r.date.slice(0, 7)) && f(r)), (r) => r.amount) / have.length * 12;
       const inc = avg((r) => r.income), out = avg((r) => !r.income), gone = full.filter((m) => !have.includes(m));
       sec.append(h("p", { class: "note" }, h("strong", {}, "Estimated full year: "), `${usd(inc)} income, ${usd(out)} operating expenses, ${usd(inc - out)} net operating income. This is the average of the ${have.length} months with rent on file, times 12; ${gone.length} month${gone.length === 1 ? " has" : "s have"} none (${gone.map(ymLabel).join(", ")}). It isn't used in the figures at the top.`));
     }
-    if (pv.src === "proforma") { sec.append(h("p", { class: "note" }, `The figures at the top use the pro forma: ${usd(pv.noi)} a year of net operating income, against ${usd(noiHere)} counted here.${k.rows.some((r) => r.category === "Property tax") ? "" : " Costs the lender pays from escrow, such as property tax, don't show in the bank account."}`)); }
-    if (k.open.n) sec.append(h("p", { class: "note" }, openText(k)));
+    if (E && E.notes.length) sec.append(...estimateNotes(p, pid, E, after));
+    if (!E && pv.src === "proforma") { sec.append(h("p", { class: "note" }, `The figures at the top use the pro forma: ${usd(pv.noi)} a year of net operating income, against ${usd(noiHere)} counted here.${k.rows.some((r) => r.category === "Property tax") ? "" : " Costs the lender pays from escrow, such as property tax, don't show in the bank account."}`)); }
+    if (!E && k.open.n) sec.append(h("p", { class: "note" }, openText(k)));
     const last = k.rows.map((r) => r.date).sort().pop();
     if (last && last < addMonths(today(), -2)) sec.append(h("p", { class: "ov-warn", style: "padding:0.6rem 1rem" }, `Nothing has come through since ${fmtDate(last)}. The building's banking may have moved: tick its current account under Bank accounts, below, or reconnect the bank on the Inputs tab.`));
     const L = k.leftOut;
@@ -595,12 +657,13 @@
       const rentAll12 = sum(rentEntries(p).filter((e) => months.includes(e.date.slice(0, 7))), (e) => e.amount);
       const T12 = pv.t12 || {};
       const income12 = T12.rent || 0, opex12 = T12.costs || 0;
-      const noi = pv.noi;
-      const annualizedNoi = contractAnnual ? contractAnnual + Math.max(income12 - rentAll12, 0) - opex12 : null;
       const debts = M.debts.filter((x) => x.secures === pid);
-      const debt = sum(debts, (x) => x.balance);
       const c = Y1.cols[pid] || { interest: 0, principal: 0 };
-      const ds = c.interest + c.principal, dsWhat = ds && !c.principal ? "interest only" : "debt service"; // without payment terms, principal isn't in it
+      const E = window.BSWealthModel.estimateFor(M, pv, Y1), S = E ? E.star : { rent: "", opex: "", noi: "", ds: "" };
+      const noi = E ? E.noi : pv.noi, both = S.noi || S.ds;
+      const annualizedNoi = contractAnnual ? contractAnnual + Math.max(income12 - rentAll12, 0) - opex12 : null;
+      const debt = sum(debts, (x) => x.balance);
+      const ds = E ? E.ds : c.interest + c.principal, dsWhat = E ? E.debtWhat : ds && !c.principal ? "interest only" : "debt service"; // without payment terms, principal isn't in it
       const V = pv.value;
       const equityNow = V != null ? V - debt : null;
       const eqIn = pr.equityInvested || null;
@@ -623,9 +686,9 @@
       body.replaceChildren(
         kpis([
           { label: "Value", value: usd(V), sub: pv.valueBasis, lead: true },
-          { label: "Net operating income", value: usd(noi), sub: pv.src === "proforma" ? "pro forma" : "last 12 months" },
+          { label: "Net operating income", value: usd(noi) + S.noi, sub: E ? (S.noi ? "last 12 months, * estimated" : "last 12 months") : pv.src === "proforma" ? "pro forma" : "last 12 months" },
           { label: "Occupancy", value: rentable && leasedSf ? pct(leasedSf / rentable) : "—", sub: rentable ? `${num(leasedSf)} of ${num(rentable)} SF leased` : "add rentable SF and leases" },
-          { label: "DSCR", value: ds ? `${(noi / ds).toFixed(2)}×` : "—", sub: ds ? `${usd(ds)} ${dsWhat}, next 12 months` : "no debt" },
+          { label: "DSCR", value: ds ? `${(noi / ds).toFixed(2)}×${both}` : "—", sub: ds ? `${usd(ds)}${S.ds} ${dsWhat}, next 12 months` : "no debt" },
           { label: "WALT", value: walt != null ? `${walt.toFixed(1)} yrs` : "—", sub: "rent-weighted lease term left" },
         ]),
         h("h4", { class: "inc-head" }, "Performance"),
@@ -634,7 +697,7 @@
           ["Economic occupancy", expected12 ? pct(collected12 / expected12) : "—", "rent collected ÷ rent due, last 12 full months"],
           ["Rent per SF per year", leasedSf ? `$${(curAnnual / leasedSf).toFixed(2)}` : "—", "leases in force"],
           ...Object.entries(byUse).map(([u, b]) => [`  ${u}`, b.sf ? `$${(b.a / b.sf).toFixed(2)} / SF` : "—", `${num(b.sf)} SF`]),
-          ["NOI, last 12 months", usd(noi), pv.src === "proforma" ? "pro forma until a year of rent is on file" : "ledger"],
+          ["NOI, last 12 months", usd(noi) + S.noi, E ? "bank, with gaps estimated" : pv.src === "proforma" ? "pro forma until a year of rent is on file" : "ledger"],
           ["NOI, annualized at today's rents", usd(annualizedNoi), "contract rent now × 12 + other income − last 12 months' expenses"],
           ["Operating expense ratio", income12 ? pct(opex12 / income12) : "—", "expenses ÷ income, last 12 months"],
           ["Operating expenses per SF", rentable ? `$${(opex12 / rentable).toFixed(2)}` : "—", "last 12 months ÷ rentable SF"],
@@ -645,17 +708,17 @@
         mtable([
           ["Loan balance", usd(debt), debts.map((x) => x.name).join(", ") || "none linked"],
           ["Loan to value", V && debt ? pct(debt / V) : "—", ""],
-          ["DSCR", ds ? `${(noi / ds).toFixed(2)}×` : "—", `NOI ÷ ${dsWhat}; lenders usually want 1.25×+`],
-          ["Debt yield", debt ? pct(noi / debt, 2) : "—", "NOI ÷ loan balance; lenders look for 8–10%+"],
+          ["DSCR", ds ? `${(noi / ds).toFixed(2)}×${both}` : "—", `NOI ÷ ${dsWhat}; lenders usually want 1.25×+`],
+          ["Debt yield", debt ? pct(noi / debt, 2) + S.noi : "—", "NOI ÷ loan balance; lenders look for 8–10%+"],
           ["Rate type", debts.length ? (floating ? "Floating" : "Fixed") : "—", debts.map((x) => `${x.rate != null ? x.rate.toFixed(2) : "?"}%`).join(", ")],
           ["Maturity / reset", maturity ? fmtDate(maturity) : pr.rateResetDate ? fmtDate(pr.rateResetDate) : "—", maturity ? `${Math.round(yearsBetween(d, maturity) * 10) / 10} years away` : ""],
           ["Covenants", pr.covenants || "—", "entered below"],
         ]),
         h("h4", { class: "inc-head" }, "Returns"),
         mtable([
-          ["Cap rate on value", V ? pct(noi / V, 2) : "—", pv.cap ? `market rate ${(pv.cap * 100).toFixed(2)}%` : ""],
-          ["Cash flow after debt service", usd(cfAfter), `NOI − ${dsWhat}, next 12 months`],
-          ["Cash-on-cash return", eqIn ? pct(cfAfter / eqIn) : equityNow > 0 ? pct(cfAfter / equityNow) : "—", eqIn ? "on equity invested" : "on today's equity (enter equity invested above for cash put in)"],
+          ["Cap rate on value", V ? pct(noi / V, 2) + S.noi : "—", pv.cap ? `market rate ${(pv.cap * 100).toFixed(2)}%` : ""],
+          ["Cash flow after debt service", usd(cfAfter) + both, `NOI − ${dsWhat}, next 12 months`],
+          ["Cash-on-cash return", eqIn ? pct(cfAfter / eqIn) + both : equityNow > 0 ? pct(cfAfter / equityNow) + both : "—", eqIn ? "on equity invested" : "on today's equity (enter equity invested above for cash put in)"],
           ["Equity multiple", eqIn && equityNow != null ? `${((equityNow + (dist || 0)) / eqIn).toFixed(2)}×` : "—", eqIn ? `(today's equity ${usd(equityNow)} + cash out since purchase ${usd(dist)}) ÷ ${usd(eqIn)} put in` : "enter equity invested above"],
           ["Purchase price", usd((p.building || {}).purchasePrice), (p.building || {}).purchaseDate ? fmtDate(p.building.purchaseDate) : "add it in Building details"],
           ["Capital improvements to date", usd(((p.building || {}).improvements || 0) + sum((p.entries || []).filter((e) => e.category === "Capital improvements"), (e) => e.amount)), "entered + ledger"],
@@ -813,5 +876,5 @@
     return box;
   }
 
-  window.BSPropX = { bank, bankSection, openText, sections, alerts, leaseUploader, criticalDates, missedRent, leaseRentOn };
+  window.BSPropX = { bank, estimate, bankSection, openText, sections, alerts, leaseUploader, criticalDates, missedRent, leaseRentOn };
 })();
