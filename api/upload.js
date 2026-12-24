@@ -2,7 +2,8 @@ import { getSession, readJson as readBody, sameOrigin } from "../lib/auth.js";
 import { readJson, writeJson, PORTFOLIO_PATH } from "../lib/store.js";
 import { validateBenchmark } from "../lib/benchmarks.js";
 import { put } from "@vercel/blob";
-import { detectType, parseTransactions, parseRealized, parsePositions, parseIncome, parseBalances } from "../lib/schwab.js";
+import { detectType, parseTransactions, parseRealized, parsePositions, parseIncome, parseBalances, parseCostBasis, exportAccount } from "../lib/schwab.js";
+import { saveLots } from "../lib/schwablots.js";
 import { readDocs, newId, safeName, DOCS_PATH } from "../lib/docs.js";
 
 export const config = { api: { bodyParser: { sizeLimit: "4mb" } } };
@@ -27,7 +28,7 @@ function mergeRanges(list) {
   return out;
 }
 
-const TYPE_LABEL = { transactions: "Transactions", positions: "Positions", realized: "Realized Gain/Loss", income: "Investment Income", balances: "Balances" };
+const TYPE_LABEL = { transactions: "Transactions", positions: "Positions", realized: "Realized Gain/Loss", income: "Investment Income", balances: "Balances", lots: "Cost Basis" };
 
 function upsertValuation(p, v) {
   const existing = p.valuations.find((x) => x.date === v.date);
@@ -44,7 +45,7 @@ export default async function handler(req, res) {
 
   if (req.method === "GET") {
     const lastOf = (t) => { const f = [...p.files].reverse().find((x) => x.type === t); return f ? { name: f.name, uploadedAt: f.uploadedAt, by: f.by } : null; };
-    return res.status(200).json({ onFile: { transactions: lastOf("transactions"), positions: lastOf("positions"), realized: lastOf("realized"), income: lastOf("income"), balances: lastOf("balances") }, files: p.files.slice(-40).reverse(), valuations: p.valuations, transactions: p.transactions.length, positionsAsOf: p.positions && p.positions.asOf, realizedYears: Object.keys(p.realized) });
+    return res.status(200).json({ onFile: { transactions: lastOf("transactions"), positions: lastOf("positions"), realized: lastOf("realized"), income: lastOf("income"), balances: lastOf("balances"), lots: lastOf("lots") }, files: p.files.slice(-40).reverse(), valuations: p.valuations, transactions: p.transactions.length, positionsAsOf: p.positions && p.positions.asOf, realizedYears: Object.keys(p.realized) });
   }
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed." });
   if (!sameOrigin(req)) return res.status(403).json({ error: "Request blocked." });
@@ -59,6 +60,11 @@ export default async function handler(req, res) {
     const text = String(f.text || "");
     const type = detectType(text);
     try {
+      const account = exportAccount(text);
+      if (account && !account.endsWith("0965")) {
+        results.push({ name, type, ok: false, message: "This export is for another account. The site keeps only the Schwab account ending 0965, so nothing was saved." });
+        continue;
+      }
       if (type === "transactions") {
         const tx = parseTransactions(text);
         if (!Array.isArray(p.txRanges)) {
@@ -74,6 +80,12 @@ export default async function handler(req, res) {
         const r = parseRealized(text);
         p.realized[r.year] = r;
         results.push({ name, type, ok: true, message: `${r.lots.length} closed lots for ${r.year} (replaces any earlier ${r.year} file).` });
+      } else if (type === "lots") {
+        const l = parseCostBasis(text);
+        if (!l.lots) { results.push({ name, type, ok: false, message: "This Cost Basis export doesn't list every lot. In Schwab, show the lots for all holdings and export again." }); continue; }
+        const s = await saveLots(l);
+        if (!s.saved) { results.push({ name, type, ok: true, message: `Not used: a newer reading of the lots, from ${s.asOf}, is already on file.` }); continue; }
+        results.push({ name, type, ok: true, message: `${l.lots.length} open tax lots as of ${l.asOf} saved. This file has no past sales; those come from Transactions and Realized Gain/Loss.` });
       } else if (type === "positions") {
         const pos = parsePositions(text);
         if (!p.positions || pos.asOf >= p.positions.asOf) p.positions = pos;
@@ -94,7 +106,7 @@ export default async function handler(req, res) {
           results.push({ name, type, ok: true, message: "Balances saved. No clearly labeled account value was found, so no valuation point was added; use Add a statement value instead." });
         }
       } else {
-        results.push({ name, type: null, ok: false, message: "Not recognized. Upload Schwab Transactions, Positions, Realized Gain/Loss (lot details) or Investment Income CSV exports." });
+        results.push({ name, type: null, ok: false, message: "Not recognized. Upload Schwab Transactions, Positions, Realized Gain/Loss (lot details), Cost Basis or Investment Income CSV exports." });
         continue;
       }
       p.files.push({ name, type, uploadedAt: now, by: session.email });

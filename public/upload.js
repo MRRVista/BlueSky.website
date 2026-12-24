@@ -267,7 +267,7 @@
     if (!r.ok) return;
     const d = await r.json();
     currentVals = d.valuations || [];
-    const labels = { transactions: "Transactions", positions: "Positions", realized: "Realized Gain/Loss", income: "Investment Income", balances: "Balances" };
+    const labels = { transactions: "Transactions", positions: "Positions", realized: "Realized Gain/Loss", income: "Investment Income", balances: "Balances", lots: "Cost Basis" };
     Object.keys(labels).forEach((k) => {
       const el = document.getElementById("st-" + k);
       if (!el) return;
