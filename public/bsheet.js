@@ -176,7 +176,7 @@
         const v = M.mv0 + Math.max(M.pos.cash || 0, 0);
         add({ ...s, value: v, basis: `${M.pos.holdings.length} holdings, ${fmtDate(M.pos.asOf)} positions${M.pos.source === "plaid" ? " (Plaid)" : ""}`, src: "Positions" });
       } else if (s.key.startsWith("sys:prop:")) {
-        const pv = M.props.find((p) => p.id === s.key.slice(9));
+        const pv = M.props.concat(M.homes || []).find((p) => p.id === s.key.slice(9));
         if (!pv && !s.archived) continue;
         add({ ...s, value: pv ? pv.value || 0 : 0, basis: pv ? (pv.value ? pv.valueBasis : "no value yet: add a cap rate or value on the building's tab") : "removed", missing: pv && !pv.value, src: "Properties" });
       } else if (s.key.startsWith("sys:acct:")) {

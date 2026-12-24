@@ -229,11 +229,14 @@
           try { await api("/api/properties", { version: D.version, property: pid, op: "setMortgage", mortgage: { amount: mA.value, rate: mR.value, amortYears: mY.value, termYears: mT.value, loanDate: mD.value, firstPaymentDate: mF.value, lender: mL.value, notes: m.notes || "", paymentOverride: m.paymentOverride ?? null } }); toast(root.firstChild, "Mortgage saved."); if (window.BSProps) window.BSProps.load(true); renderInputs(root); }
           catch (e) { toast(root.firstChild, e.message, "err"); } } }, "Save mortgage")));
     }
+    // A primary home has none of these; its own fields follow.
+    const isHome = (p.profile || {}).useType === "home", rentOnly = h("div", { hidden: isHome });
+    wrap.append(rentOnly);
     const invPct = numIn(pi.interestInvestmentPct, "0.1");
-    wrap.append(h("div", { class: "tax-form" }, field("Share of mortgage interest traced to investments %", invPct, "Refinance cash-out that went into the portfolio: that interest is investment interest (Form 4952), not a rental expense.")));
+    rentOnly.append(h("div", { class: "tax-form" }, field("Share of mortgage interest traced to investments %", invPct, "Refinance cash-out that went into the portfolio: that interest is investment interest (Form 4952), not a rental expense.")));
 
     // rent roll
-    wrap.append(h("h4", { class: "inc-head" }, "Rent roll"));
+    rentOnly.append(h("h4", { class: "inc-head" }, "Rent roll"));
     const rr = h("tbody");
     const rrRow = (u) => {
       const tr = h("tr", {});
@@ -246,24 +249,26 @@
     };
     pi.rentRoll.forEach((u) => rr.append(rrRow(u)));
     const rrT = h("table", { class: "grid dgrid inp-rr" }, h("thead", {}, h("tr", {}, ["Unit", "Tenant", "Monthly rent $", "Sq ft", "Lease ends", "Annual increase %", "Vacant", ""].map((c) => h("th", {}, c)))), rr);
-    wrap.append(h("div", { class: "sheet-scroll", tabindex: "0" }, rrT), h("div", { class: "toolbar" }, h("button", { class: "link-button dark", type: "button", onclick: () => { rr.append(rrRow({})); } }, "+ Add unit"),
+    rentOnly.append(h("div", { class: "sheet-scroll", tabindex: "0" }, rrT), h("div", { class: "toolbar" }, h("button", { class: "link-button dark", type: "button", onclick: () => { rr.append(rrRow({})); } }, "+ Add unit"),
       h("span", { class: "note inline" }, "One row per unit or lease. For a single-tenant or whole-building figure, use one row.")));
 
     // expenses
     const e = pi.expenses;
     const ex = { propertyTax: numIn(e.propertyTax, "1"), insurance: numIn(e.insurance, "1"), repairs: numIn(e.repairs, "1"), utilities: numIn(e.utilities, "1"), managementPct: numIn(e.managementPct, "0.1"), reserves: numIn(e.reserves, "1"), other: numIn(e.other, "1") };
     const vac = numIn(pi.vacancyPct ?? 5, "0.5"), rg = numIn(pi.rentGrowthPct ?? 3, "0.1"), eg = numIn(pi.expenseGrowthPct ?? 3, "0.1"), tg = numIn(pi.propertyTaxGrowthPct ?? 3, "0.1");
-    wrap.append(h("h4", { class: "inc-head" }, "Operating expenses and growth (annual)"), h("div", { class: "tax-form" },
+    rentOnly.append(h("h4", { class: "inc-head" }, "Operating expenses and growth (annual)"), h("div", { class: "tax-form" },
       field("Property tax $", ex.propertyTax), field("Insurance $", ex.insurance), field("Repairs & maintenance $", ex.repairs), field("Utilities $", ex.utilities),
       field("Management % of collected rent", ex.managementPct), field("Reserves $", ex.reserves), field("Other $", ex.other),
       field("Vacancy & credit loss %", vac), field("Rent growth % / yr", rg), field("Expense growth % / yr", eg), field("Property tax growth % / yr", tg)));
     const noiBox = h("div");
-    wrap.append(noiBox);
+    rentOnly.append(noiBox);
     function collect() {
       return { ...pi, rentRoll: [...rr.children].map((tr) => tr._get()), vacancyPct: vac.value, rentGrowthPct: rg.value, expenseGrowthPct: eg.value, propertyTaxGrowthPct: tg.value,
         expenses: Object.fromEntries(Object.entries(ex).map(([k, i]) => [k, i.value])),
         depreciation: { costBasis: dep.basis.value, landPct: dep.land.value, placedInService: dep.pis.value, life: dep.life.value, priorDepreciation: dep.prior.value,
-          costSeg: { done: dep.csDone.i.checked, year: dep.csYear.value, pct5: dep.p5.value, pct7: dep.p7.value, pct15: dep.p15.value, bonusPct: dep.bonus.value } },
+          costSeg: { done: dep.csDone.i.checked, year: dep.csYear.value, pct5: dep.p5.value, pct7: dep.p7.value, pct15: dep.p15.value, bonusPct: dep.bonus.value },
+          schedule: [...schRows.children].map((tr) => tr._get()), land: schLand.value },
+        home: { deductFrom: homeFrom.value },
         interestInvestmentPct: invPct.value, sale: { price: sale.price.value, sellingCostPct: sale.cost.value, exchange1031: sale.x.i.checked } };
     }
     function paintNoi() {
@@ -285,14 +290,31 @@
     const d0 = pi.depreciation, cs = d0.costSeg || {};
     const dep = { basis: numIn(d0.costBasis, "1000"), land: numIn(d0.landPct ?? 20, "1"), pis: dateIn(d0.placedInService), life: sel([[27.5, "27.5 years (residential)"], [39, "39 years (commercial)"]], d0.life || 27.5), prior: numIn(d0.priorDepreciation, "1"),
       csDone: check("A cost segregation study has been done (or is planned)", cs.done), csYear: numIn(cs.year, "1"), p5: numIn(cs.pct5, "0.1"), p7: numIn(cs.pct7, "0.1"), p15: numIn(cs.pct15, "0.1"), bonus: numIn(cs.bonusPct ?? 100, "1") };
-    wrap.append(h("h4", { class: "inc-head" }, "Depreciation and cost segregation"), h("div", { class: "tax-form" },
+    rentOnly.append(h("h4", { class: "inc-head" }, "Depreciation and cost segregation"), h("div", { class: "tax-form" },
       field("Cost basis $", dep.basis, "Purchase price plus capital improvements"), field("Land share %", dep.land, "Land doesn't depreciate"),
       field("Placed in service", dep.pis), field("Recovery period", dep.life), field("Depreciation taken before this year $", dep.prior, "Used for the sale estimate when the in-service date is blank"),
       dep.csDone.el, field("Study year", dep.csYear), field("5-year property % of building", dep.p5, "Carpet, appliances, fixtures"), field("7-year property %", dep.p7), field("15-year land improvements %", dep.p15, "Paving, landscaping, site lighting"),
       field("Bonus depreciation %", dep.bonus, "100% for property acquired after 1/19/2025 (P.L. 119-21); Illinois adds it back")));
+    const schRows = h("tbody"), schLand = numIn(d0.land, "1000");
+    const schRow = (a) => {
+      const f = { label: txtIn(a.label), cost: numIn(a.cost, "1"), life: sel([[5, "5 years"], [7, "7 years"], [15, "15 years"], [27.5, "27.5 years"], [39, "39 years"]], a.life || 39), placedInService: dateIn(a.placedInService), bonusPct: numIn(a.bonusPct ?? 0, "1") }, est = h("input", { type: "checkbox", checked: !!a.estimated });
+      const tr = h("tr", {}, Object.values(f).map((i) => h("td", {}, i)), h("td", { style: "text-align:center" }, est), h("td", {}, h("button", { class: "link-button danger", type: "button", onclick: () => tr.remove() }, "×")));
+      tr._get = () => ({ ...Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value])), estimated: est.checked });
+      return tr;
+    };
+    (d0.schedule || []).forEach((a) => schRows.append(schRow(a)));
+    rentOnly.append(h("h4", { class: "inc-head" }, "Depreciation schedule from the tax return (optional)"),
+      h("p", { class: "note" }, "One row per line of the filed schedule, each with its own date. When there are rows here they replace the land share, study percentages and dates above, so bonus depreciation taken in an earlier year isn't taken again."),
+      h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "grid dgrid" }, h("thead", {}, h("tr", {}, ["What", "Cost $", "Life", "Placed in service", "Bonus %", "Estimate*", ""].map((c) => h("th", {}, c)))), schRows)),
+      h("div", { class: "toolbar" }, h("button", { class: "link-button dark", type: "button", onclick: () => schRows.append(schRow({})) }, "+ Add a line")),
+      h("div", { class: "tax-form" }, field("Land $", schLand, "Not depreciated; counts in the basis when the building is sold")));
+    const homeFrom = dateIn((pi.home || {}).deductFrom);
 
     // sale
     const sale = { price: numIn(pi.sale.price, "1000"), cost: numIn(pi.sale.sellingCostPct ?? 5, "0.1"), x: check("Sell through a 1031 exchange (defers the tax)", pi.sale.exchange1031) };
+    if (isHome) wrap.append(h("h4", { class: "inc-head" }, "Primary home"), h("p", { class: "note" }, "No rent, operating expenses or depreciation. Mortgage interest (on up to $750,000 of the loan) and property tax are itemized deductions on the Tax Plan. To make it a rental, change its type on the Overview."),
+      h("div", { class: "tax-form" }, field("Property tax $ / yr", ex.propertyTax), field("Insurance $ / yr", ex.insurance, "Counts in Cash Flow; not deductible"), field("Cost basis $", dep.basis, "Purchase price plus improvements; used only for the gain on a sale"), field("Deduct interest and tax from", homeFrom, "Blank = the whole year")));
+    if (isHome) sale.x.el.hidden = true;
     wrap.append(h("h4", { class: "inc-head" }, "Hypothetical sale (Tax Plan tab)"), h("div", { class: "tax-form" }, field("Sale price $", sale.price, "Blank = current value"), field("Selling costs %", sale.cost), sale.x.el));
 
     wrap.append(h("div", { class: "toolbar" }, h("button", { class: "btn-small", type: "button", onclick: async () => {
@@ -352,7 +374,7 @@
       c("reps", "Jen qualifies as a real estate professional (750+ hours, material participation)"), c("activeParticipation", "Active participation (for the $25,000 allowance)"),
       c("rentalQbi", "Rentals qualify for the 20% QBI deduction (trade or business / 250-hour safe harbor)")));
     wrap.append(h("h4", { class: "inc-head" }, "Carryforwards from last year"), h("div", { class: "tax-form" },
-      n("stLossCarryforward", "Short-term capital loss $", "1"), n("ltLossCarryforward", "Long-term capital loss $", "1"), n("passiveLossCarryforward", "Suspended passive losses $", "1"), n("investmentInterestCarryforward", "Investment interest $", "1")));
+      n("stLossCarryforward", "Short-term capital loss $", "1"), n("ltLossCarryforward", "Long-term capital loss $", "1"), n("passiveLossCarryforward", "Suspended passive losses $", "1"), n("investmentInterestCarryforward", "Investment interest $", "1"), n("qbiLossCarryforward", "QBI loss $", "1")));
     wrap.append(h("h4", { class: "inc-head" }, "Quick marginal rates (other tabs)"), h("div", { class: "tax-form" },
       n("marginalOrdinary", "Federal ordinary %", "0.1"), n("marginalQualified", "Federal qualified / long-term %", "0.1"), n("stateRate", "Illinois %", "0.01")));
     wrap.append(h("div", { class: "toolbar" }, h("button", { class: "btn-small", type: "button", onclick: async () => {
@@ -471,7 +493,7 @@
       { label: "Mortgage interest (rental)", num: 1, get: (r) => usd(-r.rentalInterest), raw: () => -1 }, { label: "Depreciation", num: 1, get: (r) => usd(-r.dep.federal), raw: () => -1 },
       { label: "Net", num: 1, get: (r) => h("strong", {}, usd(r.net)), raw: (r) => r.net }, { label: "Interest to Form 4952", num: 1, get: (r) => (r.investInterest ? usd(r.investInterest) : "—") }, { label: "Rent from", get: (r) => r.src }, { label: "Loan used", get: (r) => r.loanSrc },
     ], X.rentals));
-    X.rentals.forEach((r) => { if (r.dep.bonus || r.dep.costSeg) s.append(h("p", { class: "note" }, `${r.name}: straight-line ${usd(r.dep.straightLine)}, cost-segregated MACRS ${usd(r.dep.costSeg)}, bonus ${usd(r.dep.bonus)}. Illinois allows ${usd(r.dep.illinois)}.${r.depNotes.length ? " " + r.depNotes.join(" ") : ""}`)); });
+    X.rentals.forEach((r) => { if (r.dep.bonus || r.dep.costSeg || Math.abs(r.dep.illinois - r.dep.federal) > 1 || r.depNotes.length) s.append(h("p", { class: "note" }, `${r.name}: straight-line ${usd(r.dep.straightLine)}, cost-segregated MACRS ${usd(r.dep.costSeg)}, bonus ${usd(r.dep.bonus)}. Illinois allows ${usd(r.dep.illinois)}.${r.depNotes.length ? " " + r.depNotes.join(" ") : ""}`)); });
     const PA = X.passive;
     lines("Passive activity limits (Form 8582)", PA.nonpassive ? [line("Rentals treated as non-passive (real estate professional)", PA.allowed)] : [
       line("Net rental result", PA.net), line("Suspended losses carried in", -PA.priorCF), PA.allowance != null ? line("Rental loss allowance after phase-out", PA.allowance, null, "($25,000 less half of MAGI over $100,000)") : null,
@@ -479,7 +501,7 @@
       PA.nonpassive ? null : "Without real estate professional status, rental losses (including depreciation and cost segregation) only offset passive income. Above $150,000 of MAGI the $25,000 allowance is gone.");
     const Dd = X.deductions;
     lines("Deductions", [
-      line("State and local taxes", Dd.salt, null, `(capped at ${usd(Dd.saltCap)})`), line("Investment interest (Form 4952)", Dd.investmentInterest, null, `(${usd(Dd.investmentInterestTotal)} paid, limited to ${usd(Dd.nii4952)} net investment income)`),
+      line("State and local taxes", Dd.salt, null, `(${Dd.homeTax ? `Illinois ${usd(Dd.ilTax)} and home property tax ${usd(Dd.homeTax)}, ` : ""}capped at ${usd(Dd.saltCap)})`), ...X.homes.map((x) => line(`Home mortgage interest, ${x.name}`, x.interest, null, `(${usd(x.interestPaid)} paid${x.from && x.from.slice(0, 4) >= String(X.year) ? ` from ${fmtDate(x.from)}` : ""}${x.averageDebt > 750000 ? `, limited to $750,000 of a ${usd(x.averageDebt)} loan` : ""})`)), line("Investment interest (Form 4952)", Dd.investmentInterest, null, `(${usd(Dd.investmentInterestTotal)} paid, limited to ${usd(Dd.nii4952)} net investment income)`),
       line("Other itemized", Dd.other), line("Itemized total", Dd.itemized, "sum"), line("Standard deduction", Dd.standard), line(Dd.itemizing ? "Itemizing" : "Taking the standard deduction", Dd.used, "total"),
       line("QBI deduction (Form 8995)", -X.qbi)]);
     const Fd = X.federal;
@@ -488,7 +510,7 @@
       line("Net investment income tax (Form 8960)", X.niit.tax, null, `(3.8% × ${usd(X.niit.base)})`), line("Federal total", Fd.total + X.niit.tax, "total")]);
     lines("Illinois (IL-1040)", [line("Federal AGI", X.agi), line("Bonus depreciation addback, net", X.illinois.addback), line("Exemption", -X.illinois.exemption), line("Illinois base income", X.illinois.base - X.illinois.exemption, "sum"), line("Illinois tax at 4.95%", X.illinois.tax, "total")]);
     const Cf = X.carryforwards;
-    lines(`Carried into ${X.year + 1}`, [line("Short-term capital loss", Cf.stLoss), line("Long-term capital loss", Cf.ltLoss), line("Suspended passive losses", Cf.passive), line("Investment interest", Cf.investmentInterest)],
+    lines(`Carried into ${X.year + 1}`, [line("Short-term capital loss", Cf.stLoss), line("Long-term capital loss", Cf.ltLoss), line("Suspended passive losses", Cf.passive), line("Investment interest", Cf.investmentInterest), Cf.qbiLoss ? line("QBI loss", Cf.qbiLoss) : null].filter(Boolean),
       "Enter these as next year's carryforwards on the Inputs page once the return is filed.");
     if (X.sales.length) {
       s.append(section("If a building were sold this year", "Gain = sale price − selling costs − adjusted basis. Cost-segregated property is recaptured at ordinary rates (§1245), straight-line depreciation at up to 25% (unrecaptured §1250), the rest at long-term rates (§1231); plus 3.8% NIIT and 4.95% Illinois. A sale also frees that building's suspended passive losses. A 1031 exchange defers all of it."));
@@ -498,6 +520,11 @@
         { label: "Tax", num: 1, get: (r) => (r.exchange ? h("span", {}, usd(0), h("span", { class: "muted small" }, ` (${usd(r.deferred)} deferred)`)) : usd(r.tax)) },
         { label: "Mortgage payoff", num: 1, get: (r) => usd(r.mortgagePayoff) }, { label: "Net cash", num: 1, get: (r) => h("strong", {}, usd(r.netCash)) },
       ], X.sales));
+    }
+    if (X.homeSales.length) {
+      s.append(section("If the home were sold", `Gain = sale price − selling costs − cost basis. Up to ${usd(X.filingStatus === "mfj" ? 500000 : 250000)} of gain on a primary home is tax-free (§121) when it has been owned and lived in for two of the five years before the sale. This assumes that test is met; confirm it with Jason. A loss on a home isn't deductible.`));
+      s.append(table([{ label: "", get: (r) => h("strong", {}, r.name) }, { label: "Price", num: 1, get: (r) => usd(r.price) }, { label: "Selling costs", num: 1, get: (r) => usd(r.costs) }, { label: "Cost basis", num: 1, get: (r) => (r.basis ? usd(r.basis) : "add it on Inputs") },
+        { label: "Gain", num: 1, get: (r) => usd(r.gain), raw: (r) => r.gain }, { label: "Tax-free", num: 1, get: (r) => usd(r.excluded) }, { label: "Taxed", num: 1, get: (r) => usd(r.taxed) }, { label: "Tax", num: 1, get: (r) => usd(r.tax) }], X.homeSales));
     }
     if (X.rmd) s.append(h("p", { class: "note" }, `IRA: Jen is ${X.rmd.age} in ${X.year}; required minimum distributions start at ${X.rmd.startAge}.`));
     s.append(h("ul", { class: "jason" }, X.params.sources.map((x) => h("li", {}, h("a", { href: x.url, target: "_blank", rel: "noopener" }, x.label)))));
@@ -510,7 +537,7 @@
     root.replaceChildren(sheet("Valuation", "Loading…"));
     let D;
     try { [, D] = await Promise.all([load(true), propsData()]); } catch (e) { root.replaceChildren(sheet("Valuation", e.message)); return; }
-    const ids = (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status === "active");
+    const ids = (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status === "active" && (D.properties[id].profile || {}).useType !== "home");
     const s = sheet("Valuation", "Cap-rate valuation: NOI from the rent roll and expenses, divided by a market cap rate. Search current cap rates for similar buildings nearby (broker surveys and sales, with sources), then apply one to set the building's value.");
     if (!ids.length) { s.append(h("p", { class: "note" }, "No active properties.")); root.replaceChildren(s); return; }
     if (!valSel || !ids.includes(valSel)) valSel = ids[0];
