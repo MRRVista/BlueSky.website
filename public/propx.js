@@ -303,7 +303,7 @@
   }
   const openText = (k) => `Not counted yet: ${usd(k.open.in)} of deposits and ${usd(k.open.out)} of payments the site couldn't identify, over the last 12 months. Pick a category for each under To review, below, and the figures update.`;
   // Fills what the bank can't show with an assumption, so the building's figures read as a full year. Every filled figure is
-  // marked * and listed with what was assumed; an amount entered in p.estimates replaces the assumption. The forecast doesn't use these.
+  // marked * and listed with what was assumed; an amount entered in p.estimates replaces the assumption. The Cash Flow forecast uses them too.
   const AMORT = 25, BIG_ONE_OFF = 15000;
   function estimate(p, pv, cost = { interest: 0, principal: 0 }) {
     const k = pv.bank, d = today(), cur = d.slice(0, 7);
@@ -341,23 +341,23 @@
     if (broker.length) { const t = sum(broker, (r) => -r.amount); notes.push({ label: "Leasing commissions", used: t, bank: t, assumedCategory: "Leasing commissions", why: "Payments to real estate brokers, assumed to be leasing commissions and left out of net operating income. Confirm or change them under To review." }); }
     if (k.open.in > 0) notes.push({ label: "Unidentified deposits", used: 0, bank: k.open.in, why: "Assumed to be owner money or financing, so not counted as rent. Pick their categories under To review." });
     // Debt: with no payment terms on file, the size of the bank payments says whether principal is being paid.
-    let ds = cost.interest + cost.principal, debtEst = false, debtWhat = cost.principal ? "debt service" : "interest only";
+    let ds = cost.interest + cost.principal, debtEst = false, amortYears = 0, debtWhat = cost.principal ? "debt service" : "interest only";
     if (cost.interest > 0 && !cost.principal) {
       const own = entered("amort"), monthly = (p.leftOut || {}).loanMonthly || 0, pays = monthly > (cost.interest / 12) * 1.1, years = own != null ? own : pays ? AMORT : 0, debts = pv.estDebt || {};
-      if (years > 0 && debts.balance > 0 && debts.rate > 0) { const i = debts.rate / 1200; ds = (12 * debts.balance * i) / (1 - Math.pow(1 + i, -12 * years)); debtWhat = "debt service"; }
+      if (years > 0 && debts.balance > 0 && debts.rate > 0) { const i = debts.rate / 1200; ds = (12 * debts.balance * i) / (1 - Math.pow(1 + i, -12 * years)); debtWhat = "debt service"; amortYears = years; }
       debtEst = own == null;
       notes.push({ key: "amort", unit: "years", label: "Loan payoff, years", used: years, bank: null, own: own != null, why: own != null ? `Entered by hand${own ? "" : " (0 means interest only)"}` : years ? `No payment terms are on file. Bank payments of about ${usd(monthly)} a month are more than the interest, so the loan is assumed to pay off over ${AMORT} years: ${usd(ds)} a year of principal and interest.` : `No payment terms are on file${monthly ? `, and bank payments of about ${usd(monthly)} a month don't show principal` : ""}, so the loan is assumed to be interest only.` });
     }
     const all = k.rows.concat(rows), tot = (f) => sum(all.filter(f), (r) => r.amount);
     const gross = tot((r) => r.income), opex = tot((r) => !r.income && !r.capital), mark = (f) => (rows.some((r) => r.est && !r.capital && f(r)) ? "*" : "");
-    return { rows, notes, gross, opex, noi: gross - opex, ds, debtWhat, star: { rent: mark((r) => r.income), opex: mark((r) => !r.income), noi: mark(() => true), ds: debtEst ? "*" : "" } };
+    return { rows, notes, gross, opex, noi: gross - opex, ds, debtWhat, amortYears, star: { rent: mark((r) => r.income), opex: mark((r) => !r.income), noi: mark(() => true), ds: debtEst ? "*" : "" } };
   }
   // Each assumption, with a box to put the real figure in its place.
   function estimateNotes(p, pid, E, after) {
     const save = (key, value) => fetch("/api/properties", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ op: "setEstimate", property: pid, key, value }) })
       .then((r) => r.json().then((j) => { if (!r.ok || j.error) throw new Error(j.error || "That didn't save."); })).then(after).catch((e) => alert(e.message));
     const show = (n, v) => (v == null ? "—" : n.unit ? (v ? String(v) : "interest only") : usd(v));
-    return [h("h4", { class: "inc-head" }, "* Estimated figures"), h("p", { class: "note" }, "Nobody has confirmed these. Type the real figure to replace one, or clear the box to go back to the estimate. Net worth and the cash-flow forecast don't use them."),
+    return [h("h4", { class: "inc-head" }, "* Estimated figures"), h("p", { class: "note" }, "Nobody has confirmed these. Type the real figure to replace one, or clear the box to go back to the estimate. The cash-flow forecast uses them; net worth doesn't."),
       table([{ label: "Figure", get: (n) => n.label + (n.own ? "" : "*") }, { label: "Used here", num: 1, get: (n) => show(n, n.used) }, { label: "Bank shows", num: 1, get: (n) => show({}, n.bank) }, { label: "What was assumed", get: (n) => n.why },
         { label: "Real figure", get: (n) => { if (!n.key) return ""; const box = input("number", n.own ? n.used : "", { step: n.unit ? "1" : "0.01", min: "0", style: "width:7.5rem;border:1px solid #b9c6d8;border-radius:4px;padding:0.3rem 0.5rem;background:#fff", "aria-label": `Real figure for ${n.label}` }); return h("span", { style: "display:flex;gap:0.6rem;align-items:center" }, box, h("button", { type: "button", class: "link-button dark", onclick: () => save(n.key, box.value) }, "Save")); } }], E.notes)];
   }
