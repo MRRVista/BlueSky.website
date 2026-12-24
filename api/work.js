@@ -18,8 +18,9 @@ import canvass from "../lib/handlers/canvass.js";
 import deals from "../lib/handlers/deals.js";
 import { getFedFunds } from "../lib/fedfunds.js";
 import { refreshVista } from "../lib/vistalink.js";
+import { refreshLots } from "../lib/schwablots.js";
 
-// Daily (Vercel Cron, 8am Central): Fed Funds, then every Plaid connection into the archive and ledgers, then the VistaBalancer link.
+// Daily (Vercel Cron, 8am Central): Fed Funds, then every Plaid connection into the archive and ledgers, then the VistaBalancer link and Schwab's tax lots.
 async function daily(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (!(process.env.CRON_SECRET && req.headers.authorization === `Bearer ${process.env.CRON_SECRET}`)) return res.status(401).json({ error: "Unauthorized" });
@@ -27,6 +28,7 @@ async function daily(req, res) {
   try { const ff = await getFedFunds({ force: true }); out.fedfunds = { upper: ff.upper, error: ff.error || null }; } catch (e) { out.fedfunds = { error: e.message }; }
   try { out.plaid = await dailyPlaid(); } catch (e) { out.plaid = { error: e.message }; }
   try { const v = await refreshVista({ force: true }); out.vista = v.cfg.configured ? { accounts: v.store.accounts.length, dataDate: v.store.dataDate, error: v.store.error ? v.store.error.code : null } : { skipped: "VistaBalancer link not configured" }; } catch (e) { out.vista = { error: e.message }; }
+  try { const l = await refreshLots({ force: true }); out.lots = { asOf: l.store.asOf, lots: l.store.lots.length, error: l.store.error }; } catch (e) { out.lots = { error: e.message }; }
   return res.status(200).json(out);
 }
 

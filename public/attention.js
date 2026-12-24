@@ -25,9 +25,12 @@
 
   // Counted by kind; the Tax Plan lists each fund.
   function lotsText(checks) {
-    const shares = new Set(checks.filter((c) => c.kind !== "cost").map((c) => c.symbol)), cost = new Set(checks.filter((c) => c.kind === "cost" && !shares.has(c.symbol)).map((c) => c.symbol));
+    const sale = new Set(checks.filter((c) => c.kind === "sale").map((c) => c.symbol)), other = checks.filter((c) => c.kind !== "sale");
+    const missing = sale.size ? `${sale.size} fund${sale.size === 1 ? " has" : "s have"} left the Schwab account with no sale on file, so any gain or loss isn't in the tax estimate. See the Tax Plan.` : "";
+    if (!other.length) return missing;
+    const shares = new Set(other.filter((c) => c.kind !== "cost").map((c) => c.symbol)), cost = new Set(other.filter((c) => c.kind === "cost" && !shares.has(c.symbol)).map((c) => c.symbol));
     const f = (n) => `${n} fund${n === 1 ? "" : "s"}`;
-    return `Tax lots don't match the account's holdings: ${[shares.size ? `share count on ${f(shares.size)}` : null, cost.size ? `cost only on ${f(cost.size)}` : null].filter(Boolean).join(", ")}. See the Tax Plan.`;
+    return `Tax lots don't match the account's holdings: ${[shares.size ? `share count on ${f(shares.size)}` : null, cost.size ? `cost only on ${f(cost.size)}` : null].filter(Boolean).join(", ")}. ${missing || "See the Tax Plan."}`;
   }
 
   function items(M, ctx) {

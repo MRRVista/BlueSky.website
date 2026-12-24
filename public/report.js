@@ -279,6 +279,14 @@
       tabsEl.replaceChildren(ul);
       window.addEventListener("hashchange", () => { route(); window.scrollTo({ top: 0 }); });
       route();
+      // Schwab's tax lots are read in the background when a new reading is due; nothing waits for it.
+      getJson("/api/inputs?view=lots").then((l) => (l && l.changed ? getJson("/api/analytics") : null)).then((a) => {
+        if (!a) return;
+        analytics = a; window.BSAnalytics = a;
+        window.dispatchEvent(new CustomEvent("bs:data-changed", { detail: [] }));
+        // Redraw a page that shows the lots, unless someone has started on it.
+        if (["", "#overview", "#taxplan"].includes(location.hash) && window.scrollY < 40 && !/^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement || {}).tagName || "")) route();
+      }).catch(() => {});
     })
     .catch((err) => {
       if (err.message === "signed out") return;

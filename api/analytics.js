@@ -5,12 +5,13 @@ import { readStore, readArchive, allAccounts } from "../lib/plaidcore.js";
 import { portfolioAccount, otherBuys, accountIncome } from "../lib/feeds.js";
 import { cachedDividends } from "../lib/eod.js";
 import { BALANCE_PATH } from "../lib/balance.js";
+import { withLots } from "../lib/schwablots.js";
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "private, no-store");
   const session = await getSession(req);
   if (!session) return res.status(401).json({ error: "Sign in to view analytics." });
-  const portfolio = await readJson(PORTFOLIO_PATH);
+  const portfolio = await withLots(await readJson(PORTFOLIO_PATH));
   if (!portfolio) return res.status(404).json({ error: "No account files have been uploaded yet." });
   // Buys in the other connected investment accounts (the IRA, Roths…) count for the wash-sale check.
   let accounts = null, portfolioAccountId = null;
