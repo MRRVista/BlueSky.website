@@ -346,15 +346,16 @@
         h("div", {}, h("div", { class: "kpi-label" }, "Fed Funds target range"),
           h("div", { class: "ws-fed-big" }, fed.upper == null ? "Unavailable" : `${pct(fed.lower)} – ${pct(fed.upper)}`),
           h("div", { class: "kpi-sub" }, fed.overridden ? `Manual override by ${who(st.fedOverride.setBy)}, ${fmtWhen(st.fedOverride.setAt)}. Live feed shows ${pct(feed.lower)} – ${pct(feed.upper)}.`
-            : `Floating loans use the upper limit, ${pct(fed.upper)}. Effective rate ${pct(feed.effr)} on ${fmtDate(feed.effectiveDate)}.`)),
+            : `Floating loans use the upper limit, ${pct(fed.upper)}. Effective rate ${pct(feed.effr)} on ${fmtDate(feed.effectiveDate)}.`),
+          fed.overrideEnded ? h("div", { class: "kpi-sub" }, `The ${pct(st.fedOverride.lower)} – ${pct(st.fedOverride.upper)} override by ${who(st.fedOverride.setBy)}, ${fmtWhen(st.fedOverride.setAt)}, ended when the Fed changed its target on ${fmtDate(fed.overrideEnded)}.`) : null),
         h("div", { class: "ws-fed-meta" },
-          h("p", { class: "note" }, `Source: New York Fed. Checked automatically every morning and whenever this page opens; last checked ${fmtWhen(feed.fetchedAt)}.`),
+          h("p", { class: "note" }, `Source: ${feed.source || "Federal Reserve"}. Checked every morning, and when this page opens if the last check is over an hour old; last checked ${fmtWhen(feed.fetchedAt)}.`),
           feed.error ? h("p", { class: "note warn-text" }, feed.error) : null,
           h("div", { class: "ws-row-btns" },
-            h("button", { class: "btn-small", type: "button", onclick: () => act({ op: "refreshFed" }, "Checked the New York Fed.") }, "Check now"),
+            h("button", { class: "btn-small", type: "button", onclick: () => act({ op: "refreshFed" }, "Checked for the latest rate.") }, "Check now"),
             fed.overridden ? h("button", { class: "link-button dark", type: "button", onclick: () => act({ op: "fedOverride", upper: "" }, "Override cleared; using the live rate.") }, "Clear override")
               : h("button", { class: "link-button dark", type: "button", onclick: () => {
-                const v = prompt("Use a manual Fed Funds upper limit (%) instead of the live feed, e.g. 4.25", fed.upper);
+                const v = prompt("Use a manual Fed Funds upper limit (%) instead of the live feed, until the Fed next changes its target, e.g. 4.25", fed.upper);
                 if (v != null && v.trim() !== "") act({ op: "fedOverride", upper: v, lower: Number(v) - 0.25 }, "Override set.");
               } }, "Set manual override"))));
       body.append(section("Fed Funds rate"), fedCard);
