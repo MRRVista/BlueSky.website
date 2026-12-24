@@ -20,8 +20,11 @@ import layout from "../lib/handlers/layout.js";
 import { getFedFunds } from "../lib/fedfunds.js";
 import { refreshVista } from "../lib/vistalink.js";
 import { refreshLots } from "../lib/schwablots.js";
+import { refreshAccounts } from "../lib/schwabaccts.js";
+import { refreshHistory } from "../lib/history.js";
 
-// Daily (Vercel Cron, 8am Central): Fed Funds, then every Plaid connection into the archive and ledgers, then the VistaBalancer link and Schwab's tax lots.
+// Daily (Vercel Cron, 8am Central): Fed Funds, then every Plaid connection into the archive and ledgers, then the VistaBalancer link, Schwab's tax lots,
+// the other Schwab accounts, and account values for month-ends no statement covers.
 async function daily(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (!(process.env.CRON_SECRET && req.headers.authorization === `Bearer ${process.env.CRON_SECRET}`)) return res.status(401).json({ error: "Unauthorized" });
@@ -30,6 +33,8 @@ async function daily(req, res) {
   try { out.plaid = await dailyPlaid(); } catch (e) { out.plaid = { error: e.message }; }
   try { const v = await refreshVista({ force: true }); out.vista = v.cfg.configured ? { accounts: v.store.accounts.length, dataDate: v.store.dataDate, error: v.store.error ? v.store.error.code : null } : { skipped: "VistaBalancer link not configured" }; } catch (e) { out.vista = { error: e.message }; }
   try { const l = await refreshLots({ force: true }); out.lots = { asOf: l.store.asOf, lots: l.store.lots.length, error: l.store.error }; } catch (e) { out.lots = { error: e.message }; }
+  try { const a = await refreshAccounts({ force: true }); out.schwabAccounts = { accounts: a.store.accounts.length, error: a.store.error }; } catch (e) { out.schwabAccounts = { error: e.message }; }
+  try { const v = await refreshHistory(); out.rebuiltValues = { values: v.store ? v.store.values.length : 0, error: v.store ? v.store.error : null }; } catch (e) { out.rebuiltValues = { error: e.message }; }
   return res.status(200).json(out);
 }
 

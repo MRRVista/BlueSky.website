@@ -59,7 +59,7 @@
     return loadP;
   }
   const save = (op, extra) => api("/api/inputs", { version: S.inputs.version, op, ...extra }).then((d) => { S = d; pushDashTax(); window.dispatchEvent(new CustomEvent("bs:data-changed", { detail: ["inputs"] })); return d; });
-  // Quick marginal rates shared with the Performance / Income / Cash Flow tabs.
+  // Quick marginal rates shared with the Schwab Accounts / Income / Cash Flow tabs.
   function pushDashTax() {
     const t = S && S.inputs.tax; if (!t || !window.BSDash || !window.BSDash.setTax) return;
     window.BSDash.setTax({ ord: t.marginalOrdinary, qual: t.marginalQualified, state: t.stateRate, roc: t.rocPct, niit: t.niit, dedInt: t.deductMarginInterest });
@@ -357,7 +357,7 @@
   /* ----- tax profile ----- */
   function taxSection(root, I) {
     const t = I.tax, wrap = h("div", { "data-sec": "Taxes" });
-    wrap.append(section("Taxes", "Jen's tax profile. The quick marginal rates drive the estimates on the Performance, Income and Cash Flow tabs; the Tax Plan tab runs the full calculation with the brackets and rules under Tax law."));
+    wrap.append(section("Taxes", "Jen's tax profile. The quick marginal rates drive the estimates on the Schwab Accounts, Income and Cash Flow tabs; the Tax Plan tab runs the full calculation with the brackets and rules under Tax law."));
     const F = {};
     const n = (k, label, step, hint) => { F[k] = numIn(t[k], step); return field(label, F[k], hint); };
     const c = (k, label) => { const x = check(label, t[k]); F[k] = x.i; return x.el; };

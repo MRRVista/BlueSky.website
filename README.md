@@ -6,7 +6,7 @@ Blue Sky Investment Group — sign-in page and the 5100 Main Equity Strip report
 | Path | What it is |
 |---|---|
 | `/` | Sign-in page |
-| `/home` | Signed-in home (default arrangement; see Layout settings): Overview (landing page), Performance, Income, Cash Flow, Planned Deals, Tax Plan, AI Assistant, Canvass, Admin, and an **Other** menu in three groups: Workspace (Properties, Documents, Inputs, Valuation, Account Split, Transactions, Discussion Topics, Watch Items), Dashboards (Dashboard - Historical, Dashboard - Forward, Income - Plan vs Real) and Workbook (Statement Log, Assumptions, Forecast Model, Loan & Closing, Schwab Tracker, Matt's, Real #s) |
+| `/home` | Signed-in home (default arrangement; see Layout settings): Overview (landing page), Schwab Accounts, Income, Cash Flow, Planned Deals, Tax Plan, AI Assistant, Canvass, Admin, and an **Other** menu in three groups: Workspace (Properties, Documents, Inputs, Valuation, Account Split, Transactions, Discussion Topics, Watch Items), Dashboards (Dashboard - Historical, Dashboard - Forward, Income - Plan vs Real) and Workbook (Statement Log, Assumptions, Forecast Model, Loan & Closing, Schwab Tracker, Matt's, Real #s) |
 | `/upload` | Schwab exports, statement PDFs and the report workbook |
 | `/account` | Change password |
 | `/api/login`, `/api/logout`, `/api/me`, `/api/change-password` | Auth endpoints |
@@ -33,7 +33,9 @@ To refresh after a new workbook: drop the `.xlsx` on the Upload page. `public/wo
 
 `tools/extract.py <workbook.xlsx> report.json` still produces the same JSON for a manual upload.
 
-Old links `#gains` and `#tax` open the merged Performance and Income tabs.
+Old links `#gains` and `#tax` open the merged Schwab Accounts and Income tabs. Schwab Accounts keeps the address `#performance`.
+
+**Schwab Accounts** covers the public market portfolios only. Account …965 comes from Schwab's transactions, Plaid and the tax lots; realized results include sales made after the last Realized Gain/Loss export. Where no statement value covers a month-end, `lib/history.js` works one out from the holdings, transactions and EODHD closing prices, uses it only if the same method lands within 2% of the known values on both sides, and marks it on the page. The IRA and the Roths (`lib/schwabaccts.js`) come from the firm's nightly Advyzon exports over the VistaBalancer link: monthly values, deposits, fees and returns, sales, and capital gain distributions. Ordinary dividends need the account connected in Plaid; without it they sit inside the change in unrealized, and the page says so.
 
 ## Overview and Cash Flow
 `public/wealth.js` combines the Schwab positions (`/api/analytics`), the properties (`/api/properties`), every Admin-tab loan (`/api/loans`) and the balance sheet (`/api/balance`).
@@ -66,7 +68,7 @@ Old links `#gains` and `#tax` open the merged Performance and Income tabs.
 
 ## Inputs, Tax Plan and Valuation
 `public/inputs.js` (tabs) with `/api/inputs` (`lib/handlers/inputs.js`, store `data/inputs.json`), `/api/caprates` and `/api/plaid`.
-- **Inputs** edits every assumption: accounts outside …965 (the IRA), each building's value, mortgage, rent roll, expenses, depreciation, cost segregation, share of mortgage interest traced to investments and sale assumptions; Admin loans and Fed Funds spreads; the tax profile; and the tax-law parameters. Building values and mortgages are written to `data/properties.json` and loans to `data/loans.json`, so every tab reads one source. The quick marginal rates are shared with the Performance, Income and Cash Flow tabs (`BSDash.setTax`). Every change is logged.
+- **Inputs** edits every assumption: accounts outside …965 (the IRA), each building's value, mortgage, rent roll, expenses, depreciation, cost segregation, share of mortgage interest traced to investments and sale assumptions; Admin loans and Fed Funds spreads; the tax profile; and the tax-law parameters. Building values and mortgages are written to `data/properties.json` and loans to `data/loans.json`, so every tab reads one source. The quick marginal rates are shared with the Schwab Accounts, Income and Cash Flow tabs (`BSDash.setTax`). Every change is logged.
 - First load seeds (10/7/2026): 5100 Main $8M value with a $5M placeholder mortgage, 333 Chestnut switched on at $18M with a $4.5M placeholder mortgage (both 6%, 30 years), and Jen's $250K Schwab IRA. Seeds never overwrite entered values.
 - **Primary home**: a building typed "Primary home" on the Overview (`profile.useType === "home"`) is left out of rentals, operating expenses, depreciation, QBI, building lists and the bank feed. It stays on the balance sheet; its loan payments, property tax and insurance fall under "Home and other" in Cash Flow, and its mortgage interest ($750,000 debt limit) and property tax (SALT cap) are itemized on the Tax Plan, with a §121 sale estimate.
 - **Depreciation schedule**: optional rows under a building's depreciation, one per line of the filed return, each with its own cost, life, date and bonus. When present they replace the land share and cost segregation percentages, so bonus taken in an earlier year isn't repeated.
