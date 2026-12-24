@@ -151,6 +151,7 @@
       if (sg) out.push({ level: "info", text: `${p.name}: ${sg} possible tenant${sg === 1 ? "" : "s"} found in the deposits — confirm`, go });
       for (const m of missedRent(p, d)) out.push({ level: "bad", text: `${p.name}: ${m.tenant.name} rent ${m.collected ? `short (${usd(m.collected)} of ${usd(m.expected)})` : `not received (${usd(m.expected)} expected)`} this month`, go });
       for (const c of criticalDates(p, 365, d)) out.push({ level: c.date <= addDays(d, 90) ? "warn" : "info", date: c.date, text: `${p.name}: ${c.kind}, ${c.who}, ${fmtDate(c.date)}`, go });
+      if ((p.suggestAccounts || []).length) out.push({ level: "warn", text: `${p.name}: ${p.suggestAccounts.length} connected bank account${p.suggestAccounts.length === 1 ? "" : "s"} may belong to this building. Check under Bank accounts`, go });
       if ((p.accountsAuto || []).length) out.push({ level: "info", text: `${p.name}: ${p.accountsAuto.length} bank account${p.accountsAuto.length === 1 ? " was" : "s were"} tagged automatically — confirm`, go });
     }
     return out;
@@ -207,7 +208,7 @@
 
   /* ---------- tagged bank accounts ---------- */
   function accountsSection(p, run) {
-    const sec = section("Bank accounts", "Transactions in the accounts tagged here feed this property's ledger: deposits from tenants become rent, payments become expenses, and transfers between your own accounts and loan payments are left out.");
+    const sec = section("Bank accounts", "Tag as many as the building uses. Transactions in the accounts tagged here feed this property's ledger: deposits from tenants become rent, payments become expenses, and transfers between your own accounts and loan payments are left out.");
     const bal = window.BSBalance && window.BSBalance.data;
     if (!bal) { sec.append(h("p", { class: "note" }, "Loading accounts…")); window.BSBalance && window.BSBalance.load().then(() => sec.replaceWith(accountsSection(p, run))).catch(() => {}); return sec; }
     const accts = bal.plaid.filter((a) => a.type === "depository" || a.type === "credit");
@@ -219,6 +220,12 @@
     });
     const save = h("button", { type: "button", class: "btn-small" }, "Save tags");
     save.addEventListener("click", () => run({ op: "setAccounts", accounts: boxes.map((l) => l.querySelector("input")).filter((c) => c.checked).map((c) => c.value) }, "Saved. The ledger is updating from these accounts."));
+    for (const s of p.suggestAccounts || []) {
+      const a = accts.find((x) => x.id === s.id); if (!a) continue;
+      sec.append(h("div", { class: "px-card sugg" }, h("h4", {}, `Is ${a.institution} ${a.shortName || a.name} …${a.mask} this building's too?`), h("p", { class: "note" }, `Suggested because ${s.why}. Transfers between a building's own accounts never count as income or expense.`),
+        h("div", { class: "ws-row-btns" }, h("button", { type: "button", class: "btn-small", onclick: () => run({ op: "addAccount", id: a.id }, "Added. The ledger is updating from it.") }, "Yes, add it"),
+          h("button", { type: "button", class: "link-button danger", onclick: () => run({ op: "notAccount", id: a.id }, "Noted; it won't be suggested again.") }, "No"))));
+    }
     const d = h("details", { class: "ws-add", open: auto.size ? true : null }, h("summary", {}, `${(p.accounts || []).length} account${(p.accounts || []).length === 1 ? "" : "s"} tagged${auto.size ? " (please confirm)" : ""}`));
     d.append(...boxes, h("div", { class: "ws-row-btns" }, save, auto.size ? h("button", { type: "button", class: "btn-small ghost", onclick: () => run({ op: "confirmAccounts" }, "Confirmed.") }, "Confirm as tagged") : null));
     sec.append(d);
