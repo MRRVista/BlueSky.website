@@ -513,6 +513,7 @@
     const debt = sum(debts, (d) => d.balance);
     const c = Y1.cols[pv.id];
     const ds = c.interest + c.principal; // next 12 months' debt service
+    const dsWhat = ds && !c.principal ? "interest only" : "debt service"; // no payment terms on file: principal isn't in it
     const b = pv.b;
     wrap.append(section(`${pv.name}: value and returns`, pv.src === "proforma" ? `Net operating income from the pro forma (${usd(b.grossRent)} rent, ${b.vacancyPct || 0}% vacancy, ${usd(b.opexAnnual || 0)} expenses). Switches to actual once a year of rent is in the ledger.`
       : pv.unconfirmed ? `Estimated from ${pv.name}'s bank transactions, ${fmtDate(addMonths(today(), -12))} – ${fmtDate(today())}, before anyone has confirmed the categories.`
@@ -527,7 +528,7 @@
       { label: "Net operating income", value: usd(pv.noi), sub: pv.unconfirmed ? "estimate from the bank, before debt" : "a year, before debt" },
       { label: "Cap rate", value: pct(V ? pv.noi / V : null, 2), sub: pv.cap ? `market rate ${b.capRate}%` : "on the value shown" },
       { label: "Equity", value: usd(eq), sub: debt ? `${usd(debt)} debt, ${pct(V ? debt / V : null)} loan to value` : "no debt" },
-      { label: "Debt coverage (DSCR)", value: ds ? mult(pv.noi / ds) : "—", sub: ds ? `${usd(ds)} debt service, next 12 months` : "no debt service" },
+      { label: "Debt coverage (DSCR)", value: ds ? mult(pv.noi / ds) : "—", sub: ds ? `${usd(ds)} ${dsWhat}, next 12 months` : "no debt service" },
     ]));
     const cf = pv.noi - ds;
     const metrics = [
@@ -538,9 +539,9 @@
       ["Cap rate on purchase price", pct(b.purchasePrice ? pv.noi / b.purchasePrice : null, 2), b.purchasePrice ? `${usd(b.purchasePrice)}${b.purchaseDate ? `, ${fmtDate(b.purchaseDate)}` : ""}` : "add the purchase price"],
       ["Cap rate on entered value", pct(b.currentValue ? pv.noi / b.currentValue : null, 2), b.currentValue ? usd(b.currentValue) : "no value entered"],
       ["Gross rent multiplier", pv.potential && V ? (V / pv.potential).toFixed(1) + "×" : "—", "value ÷ gross rent"],
-      ["Debt service, next 12 months", usd(ds), debts.map((d) => d.name).join(", ") || "none"],
+      ["Debt service, next 12 months", usd(ds), (debts.map((d) => d.name).join(", ") || "none") + (ds && !c.principal ? "; interest only, add the loan's payment terms to include principal" : "")],
       ["Debt yield", pct(debt ? pv.noi / debt : null, 2), "NOI ÷ loan balance; lenders look for 8–10%+"],
-      ["Cash flow after debt service", usd(cf), "NOI − principal and interest"],
+      ["Cash flow after debt service", usd(cf), c.principal ? "NOI − principal and interest" : "NOI − interest"],
       ["Cash-on-equity return", pct(eq > 0 ? cf / eq : null), "cash flow ÷ equity at today's value"],
       ["Break-even occupancy", pct(pv.potential ? (pv.opex + ds) / pv.potential : null), "share of rent needed to cover expenses and debt"],
       ...(b.squareFeet ? [["Value per square foot", usd(V && V / b.squareFeet), `${Number(b.squareFeet).toLocaleString()} sq ft`]] : []),
