@@ -70,6 +70,8 @@
 .ov-warn { margin: 0.25rem 0 0.5rem; padding: 0.7rem 1rem 0.7rem 2rem; background: #fff8e6; border: 1px solid #f0dca8; border-radius: 8px; color: #5c4400; font-size: 0.875rem; }
 .ov-warn li { margin: 0.2rem 0; }
 .dash a.dark-link { color: #183763; font-weight: 500; }
+.cf-count label { color: #0b1a33; font-size: 0.875rem; display: inline-flex; align-items: center; gap: 0.4rem; margin-right: 0.6rem; color-scheme: light; cursor: pointer; }
+.cf-count .link-button { color: #183763; font-size: 0.875rem; }
 ` }));
 
   /* ---------- assumptions ---------- */
@@ -223,11 +225,11 @@
   // retirement accounts is listed but isn't cash to spend.
   function investmentIncome(ctx, asm, partial, main) {
     const an = ctx.analytics || {}, rec = an.accountIncome || {}, parts = [], sheltered = [];
-    if (main.amount) parts.push({ name: "Schwab account …965", ...main, est: false });
+    if (main.amount) parts.push({ id: "portfolio", name: "Schwab account …965", ...main });
     let rows = [];
     if (window.BSBalance && ctx.balance) { try { rows = window.BSBalance.compute(partial).assets; } catch (e) { console.error("investment income", e); } }
     const ids = Object.keys(rec);
-    let mainDone = !!main.amount;
+    let mainDone = !!main.basis;
     for (const r of rows) {
       const inv = r.typeInfo.group === "Retirement" || SHELTERED.has(r.type) || r.type === "brokerage" || r.key === "sys:portfolio";
       if (!inv || !(r.value > 0)) continue;
@@ -236,9 +238,10 @@
       // The …965 account can also sit on the sheet as a Vista or Plaid row; it's counted once.
       const isMain = r.key === "sys:portfolio" || (id && id === an.portfolioAccountId) || /965$/.test(mask);
       if (isMain) { if (mainDone) continue; mainDone = true; }
-      const known = k ? k.forward || k.received : 0;
-      const p = known > 0 ? { name: r.name, amount: known, basis: k.forward ? "current yields on its holdings" : "income received over the last 12 months", est: false }
-        : { name: r.name, amount: (r.value * (asm.otherYield || 0)) / 100, basis: `an assumed ${asm.otherYield}% yield on ${usd(r.value)}, because the site has no income on file for it`, est: true };
+      const known = k ? k.forward || (isMain ? 0 : k.received) : 0; // …965 was rebuilt in November 2026: what it used to pay says nothing about what it pays now
+      const pid = isMain ? "portfolio" : `acct:${id || r.key}`;
+      const p = known > 0 ? { id: pid, name: r.name, amount: known, basis: k.forward ? "current yields on its holdings" : "income received over the last 12 months", est: false }
+        : { id: pid, name: r.name, amount: (r.value * (asm.otherYield || 0)) / 100, basis: `an assumed ${asm.otherYield}% yield on ${usd(r.value)}, because the site has no yields on file for it`, est: true };
       (NOT_SPENDABLE.has(r.typeInfo.group) || SHELTERED.has(r.type) ? sheltered : parts).push(p);
     }
     return { parts: parts.filter((p) => p.amount > 0), sheltered: sheltered.filter((p) => p.amount > 0) };
@@ -254,8 +257,26 @@
     return { ...pv, gross: E.gross, potential: E.gross, opex: E.opex, noi: E.noi, unconfirmed: false, est: E };
   }
 
+  // The …965 account's holdings at their current distribution yields. A fund whose yield was never read gets the assumed
+  // yield (est); a single stock with none on file is taken to pay nothing. All zeros means the yields never arrived.
+  function holdingYields(pos, asm) {
+    if (!pos || !pos.holdings.length) return null;
+    const none = pos.holdings.every((x) => !x.yield);
+    const rows = pos.holdings.map((x) => {
+      const missing = none || !!x.yieldUnknown, est = missing && !/^Equit/.test(x.assetType || ""), y = est ? (asm.otherYield || 0) / 100 : x.yield || 0;
+      return { symbol: x.symbol, name: x.description, value: x.marketValue, yield: y, amount: x.marketValue * y, est, missing };
+    }).sort((a, b) => b.amount - a.amount || b.value - a.value);
+    return { rows, assumed: rows.filter((x) => x.est), total: sum(rows, (x) => x.amount), value: sum(rows, (x) => x.value) };
+  }
+
+  /* ---------- what counts ---------- */
+  // Every building and the after-tax Schwab account count unless switched off; other accounts count once switched on.
+  // The Income page shares the choices (include.js). The Overview and building tabs always use the defaults.
+  const onByDefault = (id) => !String(id).startsWith("acct:");
+  const picked = (id) => (window.BSInclude ? window.BSInclude.isOn(id, onByDefault(id)) : onByDefault(id));
+
   /* ---------- the model ---------- */
-  function buildModel(ctx, asm) {
+  function buildModel(ctx, asm, on = onByDefault) {
     const an = ctx.analytics, D = ctx.props, L = ctx.loans;
     const t0 = today(), startYM = ymAdd(t0.slice(0, 7), 1);
     const N = Math.round(Math.min(Math.max(asm.horizon, 1), 10) * 12);
@@ -266,15 +287,12 @@
     // portfolio
     const pos = an && an.positions;
     const mv0 = pos ? sum(pos.holdings, (x) => x.marketValue) : 0;
-    let inc0 = pos ? sum(pos.holdings, (x) => x.marketValue * (x.yield || 0)) : 0;
-    let incBasis = pos ? `current yields on the ${fmtDate(pos.asOf)} positions` : "";
-    if (!inc0 && an) {
-      const end = an.performance.end || t0, from = addMonths(end, -12);
-      inc0 = sum(an.income.items.filter((x) => x.k !== "Margin interest" && x.d > from && x.d <= end), (x) => x.a);
-      incBasis = "income received over the last 12 months";
-    }
+    const held = holdingYields(pos, asm);
+    let inc0 = held ? held.total : 0;
+    const incBasis = held ? `the current distribution yield of each holding, ${fmtDate(pos.asOf)}${held.assumed.length ? `, with ${asm.otherYield}% assumed for ${held.assumed.map((x) => x.symbol).join(", ")}` : ""}` : "";
 
     // properties
+    const dealOn = (d) => on(d.kind === "refi" ? String(d.assetKey || "").replace("sys:prop:", "").replace("sys:portfolio", "portfolio") || "other" : d.status === "closed" ? (d.final && d.final.propertyId) || "other" : `deal:${d.id}`);
     const activeIds = D ? (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status === "active") : [];
     const props = activeIds.filter((id) => !isHome(D.properties[id])).map((id) => propertyView(id, D));
     const homes = activeIds.filter((id) => isHome(D.properties[id])).map((id) => homeView(id, D)); // on the balance sheet; costs are personal
@@ -283,23 +301,31 @@
     // debts (the balance sheet drops removed loans, applies Plaid balances and adds liabilities entered on the Overview)
     const debts = window.BSBalance && ctx.balance ? window.BSBalance.adjustDebts(debtList(L, D, an, asm)) : debtList(L, D, an, asm);
 
-    const flow = props.map((pv) => withEstimates(pv, debts));
-    const income = investmentIncome(ctx, asm, { asm, pos, mv0, props, debts }, { amount: inc0, basis: incBasis });
+    const allFlow = props.map((pv) => withEstimates(pv, debts)), flow = allFlow.filter((p) => on(p.id));
+    const income = investmentIncome(ctx, asm, { asm, pos, mv0, props, debts }, { amount: inc0, basis: incBasis, est: !!(held && held.assumed.length) });
+    const accounts = income.parts; // every account that pays into the forecast, counted or not
+    income.parts = accounts.filter((p) => on(p.id));
     inc0 = sum(income.parts, (p) => p.amount);
 
     // Planned deals: a refinance, purchase or project that starts in its own month. They never touch today's figures.
-    const deals = asm.includeDeals !== false && window.BSDeals ? window.BSDeals.forModel({ startYM, debts, props: flow }) : null;
+    const deals = asm.includeDeals !== false && window.BSDeals ? window.BSDeals.forModel({ startYM, debts, props: allFlow }, ((window.BSDeals.data && window.BSDeals.data.deals) || []).filter(dealOn)) : null;
     const plannedProps = deals ? deals.props : [];
     const flowProps = flow.concat(plannedProps);
+    // What can be switched on and off: the after-tax Schwab account, each building, each planned purchase, then the other accounts.
+    const planned = asm.includeDeals !== false && window.BSDeals && window.BSDeals.data ? (window.BSDeals.data.deals || []).filter((d) => d.on !== false && d.status !== "closed" && d.kind !== "refi") : [];
+    const choices = [{ id: "portfolio", name: "Schwab account …965 (after-tax)" }, ...props.concat(homes).map((p) => ({ id: p.id, name: p.name })), ...planned.map((d) => ({ id: `deal:${d.id}`, name: d.name })),
+      ...accounts.filter((p) => p.id !== "portfolio").map((p) => ({ id: p.id, name: p.name }))].map((c) => ({ ...c, on: on(c.id) }));
+    const partial = choices.some((c) => !c.on && onByDefault(c.id));
+    const counted = debts.filter((d) => on(d.secures || "other")); // a building or account left out takes its loans with it
 
     // Money left once the planned purchase closes goes into Schwab. It earns what the …965 account yields, or the assumed
     // yield; later deal costs (the fix-up) are paid from it first, then from cash.
     const settleYM = deals && asm.dealCashTo !== "cash" ? deals.settleYM : null;
-    const mainPart = income.parts.find((p) => p.name === "Schwab account …965" && !p.est);
-    const leftYield = mainPart && mv0 > 0 ? (mainPart.amount / mv0) * 100 : asm.otherYield || 0;
+    const mainPart = accounts.find((p) => p.id === "portfolio");
+    const leftYield = !on("portfolio") ? 0 : mainPart && mv0 > 0 ? (mainPart.amount / mv0) * 100 : asm.otherYield || 0;
 
     // custom cash flows
-    const custom = items().filter((i) => i.on !== false);
+    const custom = items().filter((i) => i.on !== false && on(i.entity || "other"));
     const customAt = (i, ym) => {
       const s = i.start.slice(0, 7), e = i.end ? i.end.slice(0, 7) : null;
       if (ym < s || (e && ym > e)) return 0;
@@ -310,7 +336,7 @@
 
     // one pass of the monthly projection; `taxByMonth` comes from the previous pass
     function run(taxByMonth) {
-      const st = debts.map((d) => ({ d, bal: d.balance, paid: 0 }));
+      const st = counted.map((d) => ({ d, bal: d.balance, paid: 0 }));
       let cash = asm.startCash || 0, dealSum = 0, left = 0; // left: deal money sitting in Schwab
       const rows = [];
       months.forEach((ym, k) => {
@@ -365,7 +391,7 @@
           e.other += a; r.custom += a;
           if (i.tax === "ordinary" || i.tax === "deductible") r.customTaxable += a;
         });
-        homes.forEach((x) => { const a = (x.costs / 12) * Math.pow(1 + asm.expenseGrowth / 100, yr); if (a) { E("other").other -= a; r.custom -= a; } });
+        homes.filter((x) => on(x.id)).forEach((x) => { const a = (x.costs / 12) * Math.pow(1 + asm.expenseGrowth / 100, yr); if (a) { E("other").other -= a; r.custom -= a; } });
         r.tax = taxByMonth ? taxByMonth[k] || 0 : 0;
         r.preTax = r.portIncome + r.rent - r.opex - r.interest - r.principal - r.balloon + r.custom;
         r.net = r.preTax - r.tax;
@@ -462,8 +488,8 @@
     // Which figures rest on an assumption nobody has confirmed: shown with an asterisk.
     const star = { portfolio: { inc: income.parts.some((p) => p.est) || (!!moved && leftYield > 0) } };
     flow.forEach((pv) => { if (pv.est && !(deals && deals.schedule[pv.id])) star[pv.id] = { inc: !!pv.est.star.rent, opex: !!pv.est.star.opex }; });
-    debts.forEach((d) => { if (d.estPayment) (star[d.secures] = star[d.secures] || {}).principal = true; });
-    const M = { star, income, moved, leftYield, usedUp: moved ? rows.find((r) => r.ym > moved.ym && r.dealDraw > 0 && r.leftover < 0.5) || null : null, flow, asm, months, rows, tax: tx, props, homes, plannedProps, deals, soon, debts: debtToday, assets, totalAssets, totalDebt, netWorth: totalAssets - totalDebt,
+    counted.forEach((d) => { if (d.estPayment) (star[d.secures] = star[d.secures] || {}).principal = true; });
+    const M = { portfolioOn: on("portfolio") || income.parts.length > 0, star, income, moved, leftYield, held, choices, partial, counted, usedUp: moved ? rows.find((r) => r.ym > moved.ym && r.dealDraw > 0 && r.leftover < 0.5) || null : null, flow, asm, months, rows, tax: tx, props, homes, plannedProps, deals, soon, debts: debtToday, assets, totalAssets, totalDebt, netWorth: totalAssets - totalDebt,
       mv0, inc0, incBasis, pos, PT, R, custom, startYM };
     // Today's totals follow the balance sheet (rows removed there, Plaid accounts and manual entries added there).
     if (window.BSBalance && ctx.balance) {
@@ -478,7 +504,7 @@
   // Sum a window of model rows into a statement by entity.
   function statement(M, from, to) {
     const rs = M.rows.slice(from, to);
-    const ids = ["portfolio", ...M.props.concat(M.plannedProps || []).map((p) => p.id), "other"];
+    const ids = [...(M.portfolioOn ? ["portfolio"] : []), ...M.flow.concat(M.plannedProps || []).map((p) => p.id), "other"];
     const col = (id) => {
       const e = rs.map((r) => r.ent[id] || {});
       const s = (k) => sum(e, (x) => x[k] || 0);
@@ -501,7 +527,7 @@
   window.BSWealthModel = { isHome, estimateFor, yearFigures, buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
 
   /* ======================= OVERVIEW ======================= */
-  const entName = (M, id) => (id === "portfolio" ? "Portfolio" : id === "other" ? (M.homes.length ? "Home and other" : "Other") : (M.props.concat(M.plannedProps || []).find((p) => p.id === id) || {}).name || id);
+  const entName = (M, id) => (id === "portfolio" ? (M.income.parts.some((p) => p.id !== "portfolio") ? "Accounts" : "Schwab …965") : id === "other" ? (M.homes.length ? "Home and other" : "Other") : (M.props.concat(M.plannedProps || []).find((p) => p.id === id) || {}).name || id);
   const securedName = (M, id) => (id === "portfolio" ? "Schwab portfolio" : id === "other" ? "Other / unsecured" : (M.props.concat(M.homes, M.plannedProps || []).find((p) => p.id === id) || {}).name || id);
 
   async function renderOverview(root) {
@@ -684,12 +710,12 @@
 
   function paintCashflow(root, ctx) {
     const asm = A();
-    const M = buildModel(ctx, asm);
+    const M = buildModel(ctx, asm, picked);
     // Inputs commit on "change"; removing a focused input fires another change/blur, so repaint once, after the event.
     let queued = false;
     const rerender = () => { if (queued) return; queued = true; setTimeout(() => paintCashflow(root, ctx), 0); };
     const keepY = window.scrollY;
-    const s = sheet("Cash Flow forecast", "Month by month: everything added together. Distributions from every investment account, rent and expenses from every building, every loan's payments, planned deals, other cash flows you add, and estimated taxes. Change any assumption below and everything recalculates.");
+    const s = sheet("Cash Flow forecast", "Month by month, everything you count added together: Schwab distributions, rent and expenses, loan payments, planned deals, other cash flows you add, and estimated taxes. Change what counts, or any assumption, and everything recalculates.");
 
     // horizon
     const hz = h("div", { class: "periodbar", role: "group", "aria-label": "Forecast length" }, h("span", { class: "pb-label" }, "Years"),
@@ -700,10 +726,14 @@
       const bar = window.BSDeals.cashflowBar(asm.includeDeals !== false, (on) => { setDraft({ assumptions: { includeDeals: on } }); rerender(); });
       if (bar) s.append(bar);
     }
+    if (window.BSInclude) s.append(h("div", { class: "periodpick" },
+      h("div", { class: "periodbar cf-count", role: "group", "aria-label": "What counts in the forecast" }, h("span", { class: "pb-label" }, "Count"), M.choices.map((c) => window.BSInclude.box(c.id, c.name, onByDefault(c.id), rerender)),
+        window.BSInclude.changed() ? h("button", { type: "button", class: "link-button", onclick: () => { window.BSInclude.reset(); rerender(); } }, "Back to the default") : null),
+      h("p", { class: "note" }, "Every total, chart and tax figure on this page follows these choices, and so does the Income page. A building left out takes its loans and any planned refinance with it.")));
     const gaps = [];
-    if (!M.inc0) gaps.push("No investment income is counted: the balance sheet has no brokerage account with a value.");
+    if (M.portfolioOn && !M.inc0) gaps.push("No investment income is counted: the balance sheet has no brokerage account with a value.");
     M.flow.filter((p) => !p.gross && !p.opex && !(M.deals && M.deals.schedule[p.id])).forEach((p) => gaps.push(`${p.name} has no rent or expenses on file, so it adds nothing to income or costs. Add them on the building's tab.`));
-    M.debts.filter((d) => !(d.rate > 0) && d.balance > 0).forEach((d) => gaps.push(`${d.name} (${usd(d.balance)}) has no interest rate, so its payments aren't counted. Enter the rate on the Overview's balance sheet.`));
+    M.counted.filter((d) => !(d.rate > 0) && d.balance > 0).forEach((d) => gaps.push(`${d.name} (${usd(d.balance)}) has no interest rate, so its payments aren't counted. Enter the rate on the Overview's balance sheet.`));
     if (window.BSDeals && window.BSDeals.data && !(window.BSDeals.data.deals || []).length) gaps.push(h("span", {}, "No planned deals are entered yet, so no refinance or purchase is counted. Import or add them on the ", h("a", { href: "#deals", class: "dark-link" }, "Planned Deals"), " tab."));
     if (gaps.length) s.append(h("ul", { class: "ov-warn" }, h("li", {}, h("strong", {}, "Not in the total yet")), gaps.map((g) => h("li", {}, g))));
     s.append(assumptionsPanel(M, rerender));
@@ -716,7 +746,7 @@
       one ? { label: "Before taxes", value: usd(Y1.tot.pre) + mark, sub: `${usd(Y1.tot.tax)} estimated taxes` }
         : { label: `After-tax cash flow, ${asm.horizon} years`, value: usdK(ALL.tot.net) + mark, sub: `${usdK(ALL.tot.tax)} estimated taxes` },
       { label: "Cash at the end", value: usdK(last.cash), sub: asm.marginMode === "paydown" ? `after ${usdK(sum(M.rows, (r) => r.paydown))} of margin repaid` : M.moved ? `plus ${usdK(last.leftover)} of deal money in Schwab` : "if nothing is spent or reinvested" },
-      { label: "Net worth", value: usdK(last.netWorth), sub: `from ${usdK(M.netWorth)} today`, lead: true },
+      M.partial ? { label: "Loans at the end", value: usdK(last.debtBal), sub: "on what's counted" } : { label: "Net worth", value: usdK(last.netWorth), sub: `from ${usdK(M.netWorth)} today`, lead: true },
       { label: "Weakest month", value: usd(low.net), sub: `${ymLabel(low.ym)}${low.balloon ? " (balloon)" : low.tax > Y1.tot.tax / 6 ? " (tax payment)" : ""}` },
     ]));
 
@@ -724,6 +754,20 @@
     s.append(section(one ? "Everything together, next 12 months" : `Everything together, ${asm.horizon} years`, "Each account, building and planned deal in its own column, adding up to the total on the right."));
     s.append(stmtTable(M, ALL));
     if (mark) s.append(h("p", { class: "note" }, "* Rests on an estimate. Each one is listed under What's in the forecast, below."));
+
+    // Where the Schwab figure comes from, holding by holding
+    if (M.held && M.income.parts.some((p) => p.id === "portfolio")) {
+      const H = M.held, noPay = H.rows.filter((x) => !x.amount), miss = H.rows.filter((x) => x.missing && !x.est);
+      s.append(section("Schwab distributions, holding by holding", `What the ${H.rows.length} holdings in …965 pay in a year at their current distribution yields, ${fmtDate(M.pos.asOf)}. Funds the account no longer holds aren't counted.${noPay.length ? ` ${pct(sum(noPay, (x) => x.value) / H.value, 0)} of the account is in holdings with no distributions (${noPay.map((x) => x.symbol).join(", ")}).` : ""}`));
+      const D0 = h("details", { class: "lots" }, h("summary", {}, `${usd(H.total)}${H.assumed.length ? "*" : ""} a year, a ${pct(H.value ? H.total / H.value : 0, 2)} yield on ${usd(H.value)}`));
+      D0.append(table([
+        { label: "Holding", get: (r) => (r.total ? "Total" : h("span", {}, h("strong", {}, r.symbol), ` ${r.name || ""}`)), raw: (r) => r.symbol },
+        { label: "Value", num: 1, get: (r) => usd(r.value) }, { label: "Yield", num: 1, get: (r) => pct(r.yield, 2) + (r.est ? "*" : "") }, { label: "A year", num: 1, get: (r) => usd(r.amount) + (r.est ? "*" : "") },
+      ], H.rows.concat([{ total: true, _class: "sum", value: H.value, yield: H.value ? H.total / H.value : 0, amount: H.total }])));
+      if (H.assumed.length) D0.append(h("p", { class: "note" }, `* No yield on file, so ${asm.otherYield}% is assumed. Change it under Assumptions.`));
+      if (miss.length) D0.append(h("p", { class: "note" }, `No distributions on file for ${miss.map((x) => x.symbol).join(", ")}, so none are counted.`));
+      s.append(D0);
+    }
 
     // Stacked chart: one bar a month for a single year, one bar a year for longer
     const taxYears = [...new Set(M.rows.map((r) => r.year))];
@@ -775,7 +819,8 @@
     ] }, options: { responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false }, plugins: { tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${usd(c.raw)}` } } },
       scales: { y: { position: "left", ticks: { callback: moneyTick } }, y2: { position: "right", grid: { drawOnChartArea: false }, ticks: { callback: moneyTick } } } } });
 
-    // Net worth
+    // Net worth: only when nothing is left out, since a part of it isn't a net worth
+    if (!M.partial) {
     s.append(section("Net worth path", `Portfolio grows ${asm.priceGrowth}% a year, real estate ${asm.valueGrowth}% a year; loans follow their schedules and cash builds from the forecast.`));
     const { box: b3, canvas: c3 } = chartBox(300);
     s.append(b3);
@@ -788,6 +833,8 @@
       { label: "Debt", data: pts.map((p) => -p.debt - Math.min(p.cash, 0)), backgroundColor: C.slate, stack: "n" },
       { type: "line", label: "Net worth", data: pts.map((p) => p.nw), borderColor: C.navy, backgroundColor: C.navy, borderWidth: 2.5, pointRadius: 4, order: -1 },
     ] }, options: { responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false }, plugins: { tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${usd(c.raw)}` } } }, scales: { x: { stacked: true }, y: { stacked: true, ticks: { callback: moneyTick } } } } });
+
+    }
 
     // Taxes
     s.append(section("Estimated taxes by year", `Portfolio distributions taxed at ${pct(M.PT.rate)} (${M.PT.basis}). Margin interest is deducted against investment income. Rental income is taxed after mortgage interest and depreciation${asm.rentalTax === "passive" ? "; a rental loss is carried forward against future rental income" : "; rental losses reduce other taxable income"}.`));
@@ -826,12 +873,12 @@
     s.append(section("What's in the forecast"), h("ul", { class: "jason" },
       ...M.income.parts.map((p) => h("li", {}, `${p.name}: ${usd(p.amount)}${p.est ? "*" : ""} a year of distributions, from ${p.basis}.`)),
       ...(M.income.sheltered.length ? [h("li", {}, `Not counted as cash: about ${usd(sum(M.income.sheltered, (p) => p.amount))}${M.income.sheltered.some((p) => p.est) ? "*" : ""} a year earned inside ${M.income.sheltered.map((p) => p.name).join(", ")}, because it stays in the account.`)] : []),
-      h("li", {}, `Portfolio: ${usd(M.inc0)} a year of distributions in all, growing ${asm.incomeGrowth}% a year. Holdings aren't traded; distributions are taken as cash${asm.marginMode === "paydown" ? " and any surplus repays margin" : ""}.`),
-      ...M.debts.filter((d) => d.estPayment).map((d) => h("li", {}, `${d.name}: ${usd(d.estPayment)}* a month of principal and interest, assuming it pays off over ${d.estYears} years. Enter the real terms on the building's tab.`)),
+      M.portfolioOn && h("li", {}, `Investment accounts: ${usd(M.inc0)}${M.income.parts.some((p) => p.est) ? "*" : ""} a year of distributions in all, growing ${asm.incomeGrowth}% a year. Holdings aren't traded; distributions are taken as cash${asm.marginMode === "paydown" ? " and any surplus repays margin" : ""}.`),
+      ...M.counted.filter((d) => d.estPayment).map((d) => h("li", {}, `${d.name}: ${usd(d.estPayment)}* a month of principal and interest, assuming it pays off over ${d.estYears} years. Enter the real terms on the building's tab.`)),
       ...M.flow.filter((p) => !(M.deals && M.deals.schedule[p.id])).map((p) => h("li", {}, p.gross || p.opex ? `${p.name}: ${usd(p.gross)}${p.est ? p.est.star.rent : ""} rent and ${usd(p.opex)}${p.est ? p.est.star.opex : ""} expenses a year (${p.est ? "last 12 months from the bank, with gaps estimated; each assumption is on the building's tab" : p.src === "proforma" ? "pro forma" : p.unconfirmed ? "estimated from bank transactions, not confirmed" : "actual, last 12 months"}), stepping up ${asm.rentGrowth}% and ${asm.expenseGrowth}% each year.` : `${p.name}: no rent or expenses yet. Add them, or pro forma figures, on the building's tab.`)),
       ...(M.deals ? M.deals.notes.map((t) => h("li", {}, t)).concat(M.deals.deals.filter((d) => d.status !== "closed").map((d) => h("li", {}, `Planned: ${d.name}, from ${fmtDate(d.closeDate)}. Its loan proceeds, price and fix-up money are in the cash, Schwab and net worth figures, not in after-tax cash flow.`))) : []),
       ...(M.moved ? [h("li", {}, `Left after the planned deals: ${usd(M.moved.toSchwab)} moves into Schwab in ${ymLabel(M.moved.ym)}. It's assumed to earn ${M.leftYield.toFixed(2)}%* a year. Fix-up costs are assumed to be paid from it first*, then from rent and other cash${M.usedUp ? `; it runs out in ${ymLabel(M.usedUp.ym)}` : ""}. Change this under Assumptions, or on the purchase's card on Planned Deals.`)] : []),
-      h("li", {}, `Loans: ${M.debts.length} open. Amortizing loans follow their schedules${asm.refiBalloons ? "; balloons are assumed refinanced on the same terms" : "; balloons are paid in full when due"}. Floating rates ${asm.fedShift ? `move ${asm.fedShift > 0 ? "+" : ""}${asm.fedShift}% from` : "stay at"} today's Fed Funds level.`),
+      h("li", {}, `Loans: ${M.counted.length} counted. Amortizing loans follow their schedules${asm.refiBalloons ? "; balloons are assumed refinanced on the same terms" : "; balloons are paid in full when due"}. Floating rates ${asm.fedShift ? `move ${asm.fedShift > 0 ? "+" : ""}${asm.fedShift}% from` : "stay at"} today's Fed Funds level.`),
       h("li", {}, `Taxes: Income tab rates (${pct(M.R.ordinary)} ordinary all-in). Taxes are ${asm.taxTiming === "quarterly" ? "paid as quarterly estimates in April, June, September and January" : "set aside evenly each month"}. These are estimates of the tax on these sources only, not a full return.`)));
 
     root.replaceChildren(s);
