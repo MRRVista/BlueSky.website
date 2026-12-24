@@ -280,14 +280,15 @@
   /* ---------- the last 12 months from the bank ---------- */
   // Ledger entries plus the waiting items the feed recognized. `waiting` is the recognized part nobody has confirmed;
   // `open` is what isn't counted at all. Same 12-month window as the ledger totals.
+  const CAPITAL = new Set(["Capital improvements", "Tenant improvements", "Leasing commissions"]); // kept, but not operating expenses
   function bank(p, catType) {
     const to = today(), from = addMonths(to, -12), rows = [];
-    const out = { any: false, rows, waiting: { rent: 0, costs: 0, n: 0 }, open: { in: 0, out: 0, n: 0 }, leftOut: p.leftOut || null };
-    for (const e of p.entries || []) if (e.date > from && e.date <= to) rows.push({ date: e.date, category: e.category, amount: e.amount, income: catType(e.category) === "income" });
+    const out = { any: false, rows, waiting: { rent: 0, costs: 0, n: 0 }, ledgerCapital: 0, open: { in: 0, out: 0, n: 0 }, leftOut: p.leftOut || null };
+    for (const e of p.entries || []) if (e.date > from && e.date <= to) { const capital = CAPITAL.has(e.category); if (capital) out.ledgerCapital += e.amount; rows.push({ date: e.date, category: e.category, amount: e.amount, income: catType(e.category) === "income", capital }); }
     for (const r of p.review || []) {
       if (!(r.date > from && r.date <= to)) continue;
       const amt = Math.abs(r.amount), income = r.amount > 0;
-      if (r.recognized) { rows.push({ date: r.date, category: r.suggested.category, amount: amt, income }); out.waiting[income ? "rent" : "costs"] += amt; out.waiting.n++; }
+      if (r.recognized) { const capital = CAPITAL.has(r.suggested.category); rows.push({ date: r.date, category: r.suggested.category, amount: amt, income, capital }); if (!capital) out.waiting[income ? "rent" : "costs"] += amt; out.waiting.n++; }
       else { out.open[income ? "in" : "out"] += amt; out.open.n++; }
     }
     out.any = rows.length > 0 || out.open.n > 0;
@@ -298,12 +299,23 @@
     const k = pv.bank, to = today().slice(0, 7), months = lastMonths(13);
     const sec = section("Last 12 months, from the bank", `Rent and expenses by month${k.waiting.n ? `, including ${k.waiting.n} transactions the site recognized that nobody has confirmed yet` : ""}. Transfers between your own accounts and loan payments are left out.`);
     const line = (label, f, cls) => ({ label, cls, v: months.map((m) => sum(k.rows.filter((r) => r.date.slice(0, 7) === m && f(r)), (r) => (r.income ? r.amount : -r.amount))), total: sum(k.rows.filter(f), (r) => (r.income ? r.amount : -r.amount)) });
-    const cats = (income) => [...new Set(k.rows.filter((r) => r.income === income).map((r) => r.category))].map((c) => line(c, (r) => r.income === income && r.category === c)).sort((a, b) => Math.abs(b.total) - Math.abs(a.total));
-    const lines = [...cats(true), line("Total income", (r) => r.income, "sum"), ...cats(false), line("Total expenses", (r) => !r.income, "sum"), line("Net operating income", () => true, "sum")];
-    if (k.rows.length) sec.append(table([{ label: "", get: (r) => r.label }].concat(months.map((m, i) => ({ label: ymLabel(m), num: 1, get: (r) => (r.v[i] ? usd(r.v[i]) : "—"), raw: (r) => r.v[i] })), [{ label: "12 months", num: 1, get: (r) => h("strong", {}, usd(r.total)), raw: (r) => r.total }]), lines.map((l) => ({ ...l, _class: l.cls }))),
-      h("p", { class: "note" }, `The first and last months (${ymLabel(months[0])} and ${ymLabel(to)}) are partial.`));
-    if (pv.src === "proforma") { const n = lines[lines.length - 1].total; sec.append(h("p", { class: "note" }, `The figures at the top use the pro forma: ${usd(pv.noi)} a year of net operating income, against ${usd(n)} counted here. Costs the lender pays from escrow, such as property tax, don't show in the bank account.`)); }
+    const cats = (income, capital = false) => [...new Set(k.rows.filter((r) => r.income === income && r.capital === capital).map((r) => r.category))].map((c) => line(c, (r) => r.income === income && r.category === c)).sort((a, b) => Math.abs(b.total) - Math.abs(a.total));
+    const lines = [...cats(true), line("Total income", (r) => r.income, "sum"), ...cats(false), line("Operating expenses", (r) => !r.income && !r.capital, "sum"), line("Net operating income", (r) => !r.capital, "sum")];
+    const noiHere = lines[lines.length - 1].total;
+    lines.push(...cats(false, true));
+    if (k.rows.length) sec.append(table([{ label: "", get: (r) => r.label }, { label: "12 months", num: 1, get: (r) => h("strong", {}, usd(r.total)), raw: (r) => r.total }].concat(months.map((m, i) => ({ label: ymLabel(m), num: 1, get: (r) => (r.v[i] ? usd(r.v[i]) : "—"), raw: (r) => r.v[i] }))), lines.map((l) => ({ ...l, _class: l.cls }))),
+      h("p", { class: "note" }, `The first and last months (${ymLabel(months[0])} and ${ymLabel(to)}) are partial.${k.rows.some((r) => r.capital) ? " Leasing commissions and capital work are listed under net operating income because they aren't operating expenses." : ""}`));
+    // Full months with no rent on file are filled at the average of the months that have some, and labeled as an estimate.
+    const full = months.slice(1, -1).concat(+today().slice(8, 10) >= 25 ? [to] : []), have = full.filter((m) => k.rows.some((r) => r.income && r.date.slice(0, 7) === m));
+    if (have.length >= 3 && have.length < full.length) {
+      const avg = (f) => sum(k.rows.filter((r) => !r.capital && have.includes(r.date.slice(0, 7)) && f(r)), (r) => r.amount) / have.length * 12;
+      const inc = avg((r) => r.income), out = avg((r) => !r.income), gone = full.filter((m) => !have.includes(m));
+      sec.append(h("p", { class: "note" }, h("strong", {}, "Estimated full year: "), `${usd(inc)} income, ${usd(out)} operating expenses, ${usd(inc - out)} net operating income. This is the average of the ${have.length} months with rent on file, times 12; ${gone.length} month${gone.length === 1 ? " has" : "s have"} none (${gone.map(ymLabel).join(", ")}). It isn't used in the figures at the top.`));
+    }
+    if (pv.src === "proforma") { sec.append(h("p", { class: "note" }, `The figures at the top use the pro forma: ${usd(pv.noi)} a year of net operating income, against ${usd(noiHere)} counted here. Costs the lender pays from escrow, such as property tax, don't show in the bank account.`)); }
     if (k.open.n) sec.append(h("p", { class: "note" }, openText(k)));
+    const last = k.rows.map((r) => r.date).sort().pop();
+    if (last && last < addMonths(today(), -2)) sec.append(h("p", { class: "ov-warn", style: "padding:0.6rem 1rem" }, `Nothing has come through since ${fmtDate(last)}. The building's banking may have moved: tick its current account under Bank accounts, below, or reconnect the bank on the Inputs tab.`));
     const L = k.leftOut;
     if (L && (L.transferIn || L.transferOut || L.loan)) sec.append(h("p", { class: "note" }, `Left out: ${usd(L.transferIn)} transferred in, ${usd(L.transferOut)} transferred out, ${usd(L.loan)} of loan and card payments.`));
     return sec;
@@ -313,7 +325,7 @@
   function payeeTable(p, run, PD) {
     const g = {}, from = addMonths(today(), -12);
     for (const r of p.review || []) {
-      const k = `${r.amount > 0 ? "in" : "out"}|${r.key}`, x = (g[k] = g[k] || { key: r.key, dir: r.amount > 0 ? "in" : "out", name: r.name, unnamed: r.unnamed, n: 0, t12: 0, total: 0, months: new Set(), cat: r.suggested.category, why: r.suggested.reason, counted: 0 });
+      const k = `${r.amount > 0 ? "in" : "out"}|${r.key}`, x = (g[k] = g[k] || { key: r.key, dir: r.amount > 0 ? "in" : "out", name: r.name, unnamed: r.unnamed, n: 0, t12: 0, total: 0, months: new Set(), cat: r.leave ? "" : r.suggested.category, why: r.suggested.reason, counted: 0 });
       x.n++; x.total += r.amount; x.months.add(r.date.slice(0, 7)); if (r.recognized) x.counted++;
       if (r.date > from) x.t12 += r.amount;
     }
@@ -325,7 +337,7 @@
     const box = h("div");
     if (known.length) box.append(h("div", { class: "ws-row-btns" }, h("button", { type: "button", class: "btn-small", onclick: () => { const n = sum(known, (x) => x.n); if (confirm(`Confirm ${n} transactions from ${known.length} recognized payees with the categories shown? Payees the site couldn't identify stay here.`)) run({ op: "reviewPayees", items: known.map(item) }, "Confirmed. These payees post on their own from now on."); } }, `Confirm the ${known.length} recognized payees`)));
     box.append(table([
-      { label: "Payee", get: (x) => h("span", {}, x.key === "checks" ? "Paper checks" : x.unnamed ? `${x.name} (no payer named)` : x.name, x.counted === x.n ? h("span", { class: "px-pill ok" }, "counted") : h("span", { class: "px-pill warn" }, x.counted ? "partly counted" : "not counted")) },
+      { label: "Payee", get: (x) => h("span", {}, x.key === "checks" ? "Paper checks" : x.unnamed ? `${x.name} (no payer named)` : x.name, x.counted === x.n ? h("span", { class: "px-pill ok" }, CAPITAL.has(x.cat) ? "below NOI" : "counted") : h("span", { class: "px-pill warn" }, x.counted ? "partly counted" : "not counted")) },
       { label: "Last 12 months", num: 1, get: (x) => usd(x.t12), raw: (x) => x.t12 }, { label: "All on file", num: 1, get: (x) => usd(x.total), raw: (x) => x.total },
       { label: "Transactions", num: 1, get: (x) => `${x.n} in ${x.months.size} mo.` },
       { label: "Category", get: (x) => h("span", {}, x.sel, h("span", { class: "muted small" }, ` ${x.why || ""}`)) },
