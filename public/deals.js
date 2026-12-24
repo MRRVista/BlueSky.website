@@ -131,7 +131,11 @@
       });
       return cash;
     }
-    return { deals: on, props: plannedProps, schedule, notes, step, valueAt: (ym) => sum(values, (f) => f(ym)) };
+    // Once the last planned purchase closes (or the refinance, with no purchase), what's left of the money is free to invest.
+    const open = events.filter((e) => !e.closed && e.kind !== "project"), buys = open.filter((e) => e.kind === "purchase");
+    const settleYM = open.some((e) => e.kind === "refi") ? (buys.length ? buys : open).map((e) => e.ym).sort().pop() : null;
+    return { deals: on, props: plannedProps, schedule, notes, settleYM, step,
+      drawAt: (ym) => sum(events.filter((e) => e.kind === "purchase" && e.d.fixupPaidWith !== "loan" && ym >= e.ym), (e) => e.fixAt(ym)), valueAt: (ym) => sum(values, (f) => f(ym)) };
   }
 
   // The refinance money: in from the refinance, out for purchases, fix-ups and projects, helped by what those earn.
@@ -158,7 +162,7 @@
   }
 
   // Today, then the balance sheet after each closing in date order.
-  function stages(list, T, payoffOf) {
+  function stages(list, T, payoffOf, toSchwab = true) {
     const cols = [{ label: "Today", date: null, realEstate: T.realEstate, other: T.other, cash: 0, debt: T.debt }];
     ordered(list.filter((d) => d.on !== false && d.status !== "closed")).forEach((d) => {
       const p = cols[cols.length - 1], c = { ...p, label: `After ${d.name}`, date: d.closeDate };
@@ -167,7 +171,10 @@
       else { const J = project(d); c.other += J.cost; c.cash -= J.down; c.debt += J.loan; }
       cols.push(c);
     });
-    cols.forEach((c) => { c.assets = c.realEstate + c.other + c.cash; c.net = c.assets - c.debt; });
+    // What's left when the last purchase closes goes into Schwab, unless the Cash Flow assumption says to keep it as cash.
+    const live = list.filter((d) => d.on !== false && d.status !== "closed"), buys = live.filter((d) => d.kind === "purchase"), refis = live.filter((d) => d.kind === "refi");
+    const settle = toSchwab && refis.length ? (buys.length ? buys : refis).map((d) => d.closeDate).sort().pop() : null;
+    cols.forEach((c) => { c.schwab = settle && c.date && c.date >= settle ? Math.max(c.cash, 0) : 0; c.assets = c.realEstate + c.other + c.cash; c.net = c.assets - c.debt; });
     return cols;
   }
 
@@ -226,7 +233,7 @@
   // [key, label, step, hint]; a string starts a new group. Quick fields sit at the top of the card.
   const QUICK = {
     refi: [["closeDate", "Closing date", "date"], ["amount", "New loan $", "1000"], ["rate", "Interest rate %", "0.01"], ["payoff", "Payoff of the old loan $", "0.01", "Blank uses its balance today"]],
-    purchase: [["price", "Purchase price $", "1000"], ["closeDate", "Closing date", "date"], ["closingPct", "Closing costs, % of price", "0.1"], ["fixupPaidWith", "Pay for the fix-up with", [["cash", "Refinance cash"], ["loan", "A renovation loan"]]]],
+    purchase: [["price", "Purchase price $", "1000"], ["closeDate", "Closing date", "date"], ["closingPct", "Closing costs, % of price", "0.1"], ["fixupPaidWith", "Pay for the fix-up with", [["cash", "What's left of the refinance, then rent"], ["loan", "A renovation loan"]]]],
     project: [["cost", "Total cost $", "1000"], ["closeDate", "Start date", "date"], ["downPct", "Paid in cash, %", "1", "The rest is borrowed"]],
   };
   const MORE = {
@@ -252,11 +259,12 @@
   const payoffFrom = (T) => (d) => sum(T.liabs.filter((l) => (d.payoffKeys || []).includes(l.key)), (l) => l.value);
 
   function stageTable(list, M, T) {
-    const cols = stages(list, totalsFor(M, T), payoffFrom(T));
+    const cols = stages(list, totalsFor(M, T), payoffFrom(T), M.asm.dealCashTo !== "cash");
     if (cols.length < 2) return null;
     const row = (label, f, cls) => ({ cls, cells: [label, ...cols.map(f)] });
     return table(["", ...cols.map((c) => (c.date ? [c.label, h("br"), h("span", { class: "muted small" }, fmtDate(c.date))] : c.label))], [
-      row("Real estate", (c) => usd(c.realEstate)), row("Accounts and other assets", (c) => usd(c.other)), row("Refinance cash on hand", (c) => (c.date ? usd(c.cash) : "—")),
+      row("Real estate", (c) => usd(c.realEstate)), row("Accounts and other assets", (c) => usd(c.other)), row("Refinance cash on hand", (c) => (c.date ? usd(c.cash - c.schwab) : "—")),
+      ...(cols.some((c) => c.schwab) ? [row("Refinance cash moved to Schwab", (c) => (c.schwab ? usd(c.schwab) : "—"))] : []),
       row("Total assets", (c) => usd(c.assets), "sum"), row("Total liabilities", (c) => usd(-c.debt)), row("Net worth", (c) => usd(c.net), "total"), row("Debt to assets", (c) => pct(c.assets ? c.debt / c.assets : null)),
     ]);
   }
@@ -304,11 +312,12 @@
         if (t) box.append(section("Before and after", "Each column is the balance sheet right after that closing, with everything else at today's values."), t);
         if (path && list.some((d) => d.on !== false && d.kind !== "refi")) {
           const last = path.rows[path.rows.length - 1];
-          box.append(section("The refinance cash", "Money in from the refinance, out for the purchase, fix-up and any project switched on, plus what those buildings and projects earn after their own expenses and loans. The refinanced building's loan is paid from its own rent and isn't in this figure."),
-            kpis([{ label: "Lowest point", value: usd(path.low.cash), sub: `${ymLabel(path.low.ym)}${path.low.cash < 0 ? ": more cash is needed" : ""}`, lead: true }, { label: "After six years", value: usd(last.cash), sub: "if nothing is sold or spent" }]));
+          const cols = stages(list, totalsFor(M, T), payoffFrom(T), M.asm.dealCashTo !== "cash"), sch = (cols.find((c) => c.schwab) || {}).schwab;
+          box.append(section("The refinance cash", (sch ? `${usd(sch)} is left once the purchase closes and goes into Schwab. This follows that money plus the cash around it; what it earns in Schwab isn't included. ` : "") + "Money in from the refinance, out for the purchase, fix-up and any project switched on, plus what those buildings and projects earn after their own expenses and loans. The refinanced building's loan is paid from its own rent and isn't in this figure."),
+            kpis([...(sch ? [{ label: "Moves to Schwab", value: usd(sch), sub: "assumes the fix-up is paid from it first*" }] : []), { label: "Lowest point", value: usd(path.low.cash), sub: `${ymLabel(path.low.ym)}${path.low.cash < 0 ? ": more cash is needed" : ""}`, lead: true }, { label: "After six years", value: usd(last.cash), sub: "if nothing is sold or spent" }]));
           if (window.Chart) {
             const c = h("canvas"); box.append(h("div", { class: "chart", style: "height:220px" }, c));
-            setTimeout(() => { if (c.isConnected) { if (top._chart) top._chart.destroy(); top._chart = new window.Chart(c, { type: "line", data: { labels: path.rows.map((r) => `${MON[+r.ym.slice(5) - 1]} '${r.ym.slice(2, 4)}`), datasets: [{ label: "Refinance cash on hand", data: path.rows.map((r) => r.cash), borderColor: "#183763", backgroundColor: "rgba(143,179,217,.25)", fill: true, borderWidth: 2, pointRadius: 0 }] },
+            setTimeout(() => { if (c.isConnected) { if (top._chart) top._chart.destroy(); top._chart = new window.Chart(c, { type: "line", data: { labels: path.rows.map((r) => `${MON[+r.ym.slice(5) - 1]} '${r.ym.slice(2, 4)}`), datasets: [{ label: sch ? "Refinance cash, including Schwab" : "Refinance cash on hand", data: path.rows.map((r) => r.cash), borderColor: "#183763", backgroundColor: "rgba(143,179,217,.25)", fill: true, borderWidth: 2, pointRadius: 0 }] },
               options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: "index", intersect: false }, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (x) => usd(x.raw) } } }, scales: { y: { ticks: { callback: (v) => (Math.abs(v) >= 1e6 ? `$${(v / 1e6).toFixed(1)}M` : `$${Math.round(v / 1e3)}K`) } } } } }); } }, 0);
           }
         }

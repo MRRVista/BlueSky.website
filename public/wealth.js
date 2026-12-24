@@ -86,6 +86,7 @@
     taxTiming: "monthly",    // monthly set-aside | quarterly estimates
     startCash: 0,            // cash on hand at the start ($)
     otherYield: 1.5,         // % a year paid by a brokerage account with no holdings or income on file
+    dealCashTo: "schwab",    // schwab | cash: where what's left of the planned deals' money goes once the purchase closes
     includeDeals: true,      // Planned Deals tab: include what is switched on (Cash Flow tab only)
   };
   let saved = null;     // last plan loaded from the server
@@ -279,6 +280,12 @@
     const plannedProps = deals ? deals.props : [];
     const flowProps = flow.concat(plannedProps);
 
+    // Money left once the planned purchase closes goes into Schwab. It earns what the …965 account yields, or the assumed
+    // yield; later deal costs (the fix-up) are paid from it first, then from cash.
+    const settleYM = deals && asm.dealCashTo !== "cash" ? deals.settleYM : null;
+    const mainPart = income.parts.find((p) => p.name === "Schwab account …965" && !p.est);
+    const leftYield = mainPart && mv0 > 0 ? (mainPart.amount / mv0) * 100 : asm.otherYield || 0;
+
     // custom cash flows
     const custom = items().filter((i) => i.on !== false);
     const customAt = (i, ym) => {
@@ -292,14 +299,14 @@
     // one pass of the monthly projection; `taxByMonth` comes from the previous pass
     function run(taxByMonth) {
       const st = debts.map((d) => ({ d, bal: d.balance, paid: 0 }));
-      let cash = asm.startCash || 0;
+      let cash = asm.startCash || 0, dealSum = 0, left = 0; // left: deal money sitting in Schwab
       const rows = [];
       months.forEach((ym, k) => {
         const yr = Math.floor(k / 12);
         const r = { ym, k, year: ym.slice(0, 4), ent: {} };
         const E = (id) => (r.ent[id] = r.ent[id] || { inc: 0, opex: 0, interest: 0, principal: 0, balloon: 0, other: 0, tax: 0, dep: 0 });
         // portfolio income and value
-        r.portIncome = (inc0 / 12) * Math.pow(1 + asm.incomeGrowth / 100, k / 12);
+        r.portIncome = (inc0 / 12 + (left * leftYield) / 1200) * Math.pow(1 + asm.incomeGrowth / 100, k / 12);
         r.portValue = mv0 * Math.pow(1 + asm.priceGrowth / 100, (k + 1) / 12);
         E("portfolio").inc += r.portIncome;
         // properties
@@ -356,6 +363,12 @@
           if (m) { r.paydown = Math.min(m.bal, r.net); m.bal -= r.paydown; }
         }
         cash += r.net - r.paydown + r.dealCash;
+        dealSum += r.dealCash; r.toSchwab = 0; r.dealDraw = 0;
+        left *= Math.pow(1 + asm.priceGrowth / 100, 1 / 12);
+        if (settleYM && ym === settleYM) { const d = deals.drawAt(ym); r.toSchwab = Math.max(dealSum + d, 0); r.dealDraw = Math.min(r.toSchwab, d); }
+        else if (settleYM && ym > settleYM) { if (r.dealCash > 0) r.toSchwab = r.dealCash; else r.dealDraw = Math.min(left, -r.dealCash); }
+        left += r.toSchwab - r.dealDraw; cash += r.dealDraw - r.toSchwab;
+        r.leftover = left; r.portValue += left;
         r.cash = cash;
         r.debtBal = sum(st, (s) => Math.max(s.bal, 0));
         r.debtBy = Object.fromEntries(st.map((s) => [s.d.id, Math.max(s.bal, 0)]));
@@ -432,11 +445,12 @@
     extra.forEach((a) => assets.push({ id: `acct-${a.id}`, name: a.name, value: a.value, basis: `${a.type === "ira" ? "IRA, " : ""}${a.source === "plaid" ? "Plaid" : "entered"} ${fmtDate(a.asOf)}`, group: "accounts" }));
     const totalAssets = sum(assets, (a) => a.value), totalDebt = sum(debtToday, (d) => d.balance);
 
+    const moved = rows.find((r) => r.toSchwab > 0) || null;
     // Which figures rest on an assumption nobody has confirmed: shown with an asterisk.
-    const star = { portfolio: { inc: income.parts.some((p) => p.est) } };
+    const star = { portfolio: { inc: income.parts.some((p) => p.est) || (!!moved && leftYield > 0) } };
     flow.forEach((pv) => { if (pv.est && !(deals && deals.schedule[pv.id])) star[pv.id] = { inc: !!pv.est.star.rent, opex: !!pv.est.star.opex }; });
     debts.forEach((d) => { if (d.estPayment) (star[d.secures] = star[d.secures] || {}).principal = true; });
-    const M = { star, income, flow, asm, months, rows, tax: tx, props, plannedProps, deals, soon, debts: debtToday, assets, totalAssets, totalDebt, netWorth: totalAssets - totalDebt,
+    const M = { star, income, moved, leftYield, usedUp: moved ? rows.find((r) => r.ym > moved.ym && r.dealDraw > 0 && r.leftover < 0.5) || null : null, flow, asm, months, rows, tax: tx, props, plannedProps, deals, soon, debts: debtToday, assets, totalAssets, totalDebt, netWorth: totalAssets - totalDebt,
       mv0, inc0, incBasis, pos, PT, R, custom, startYM };
     // Today's totals follow the balance sheet (rows removed there, Plaid accounts and manual entries added there).
     if (window.BSBalance && ctx.balance) {
@@ -671,7 +685,7 @@
       { label: "After-tax cash flow, next 12 months", value: usd(Y1.tot.net) + mark, sub: `${usd(Y1.tot.net / Math.min(12, M.rows.length))} a month`, lead: true },
       one ? { label: "Before taxes", value: usd(Y1.tot.pre) + mark, sub: `${usd(Y1.tot.tax)} estimated taxes` }
         : { label: `After-tax cash flow, ${asm.horizon} years`, value: usdK(ALL.tot.net) + mark, sub: `${usdK(ALL.tot.tax)} estimated taxes` },
-      { label: "Cash at the end", value: usdK(last.cash), sub: asm.marginMode === "paydown" ? `after ${usdK(sum(M.rows, (r) => r.paydown))} of margin repaid` : "if nothing is spent or reinvested" },
+      { label: "Cash at the end", value: usdK(last.cash), sub: asm.marginMode === "paydown" ? `after ${usdK(sum(M.rows, (r) => r.paydown))} of margin repaid` : M.moved ? `plus ${usdK(last.leftover)} of deal money in Schwab` : "if nothing is spent or reinvested" },
       { label: "Net worth", value: usdK(last.netWorth), sub: `from ${usdK(M.netWorth)} today`, lead: true },
       { label: "Weakest month", value: usd(low.net), sub: `${ymLabel(low.ym)}${low.balloon ? " (balloon)" : low.tax > Y1.tot.tax / 6 ? " (tax payment)" : ""}` },
     ]));
@@ -717,7 +731,7 @@
       ...(M.rows.some((r) => r.dealCash) ? [tl("Planned deals: loan proceeds, purchase and fix-up", (x) => x.deal)] : []),
     ];
     const dealNet = sum(M.rows, (r) => r.dealCash);
-    if (one && M.rows.some((r) => r.dealCash)) s.append(h("p", { class: "note" }, `Planned deals also ${dealNet < 0 ? "use" : "bring in"} ${usd(Math.abs(dealNet))} over the year: loan proceeds, less payoffs, purchases and fix-up. That's in Cash at the end, not in after-tax cash flow.`));
+    if (one && M.rows.some((r) => r.dealCash)) s.append(h("p", { class: "note" }, `Planned deals also ${dealNet < 0 ? "use" : "bring in"} ${usd(Math.abs(dealNet))} over the year: loan proceeds, less payoffs, purchases and fix-up. None of it is in after-tax cash flow.${M.moved ? ` ${usd(M.moved.toSchwab)} of it moves into Schwab in ${ymLabel(M.moved.ym)}; ${usd(last.leftover)} is still there at the end, after paying the fix-up.` : " It's in Cash at the end."}`));
     if (!one) s.append(table([{ label: "", get: (r) => r.label }, ...yr.map((x, i) => ({ label: x.n < 12 ? `${x.y}*` : x.y, num: 1, get: (r) => usd(r.vals[i]), raw: (r) => r.vals[i] })), { label: "Total", num: 1, get: (r) => h("strong", {}, usd(r.tot)), raw: (r) => r.tot }], lines));
     if (yr.some((x) => x.n < 12)) s.append(h("p", { class: "note" }, "* Partial year inside the forecast window."));
 
@@ -774,6 +788,7 @@
       { label: "After tax", num: 1, get: (r) => h("strong", {}, usd(r.net)), raw: (r) => r.net },
       ...(M.rows.some((r) => r.dealCash) ? [{ label: "Planned deals", num: 1, get: (r) => (r.dealCash ? usd(r.dealCash) : "—"), raw: (r) => r.dealCash }] : []),
       { label: "Cash", num: 1, get: (r) => usd(r.cash), raw: (r) => r.cash },
+      ...(M.moved ? [{ label: "Deal money in Schwab", num: 1, get: (r) => (r.leftover ? usd(r.leftover) : "—") }] : []),
       { label: "Debt", num: 1, get: (r) => usd(r.debtBal) },
     ], M.rows));
     s.append(det);
@@ -784,7 +799,8 @@
       h("li", {}, `Portfolio: ${usd(M.inc0)} a year of distributions in all, growing ${asm.incomeGrowth}% a year. Holdings aren't traded; distributions are taken as cash${asm.marginMode === "paydown" ? " and any surplus repays margin" : ""}.`),
       ...M.debts.filter((d) => d.estPayment).map((d) => h("li", {}, `${d.name}: ${usd(d.estPayment)}* a month of principal and interest, assuming it pays off over ${d.estYears} years. Enter the real terms on the building's tab.`)),
       ...M.flow.filter((p) => !(M.deals && M.deals.schedule[p.id])).map((p) => h("li", {}, p.gross || p.opex ? `${p.name}: ${usd(p.gross)}${p.est ? p.est.star.rent : ""} rent and ${usd(p.opex)}${p.est ? p.est.star.opex : ""} expenses a year (${p.est ? "last 12 months from the bank, with gaps estimated; each assumption is on the building's tab" : p.src === "proforma" ? "pro forma" : p.unconfirmed ? "estimated from bank transactions, not confirmed" : "actual, last 12 months"}), stepping up ${asm.rentGrowth}% and ${asm.expenseGrowth}% each year.` : `${p.name}: no rent or expenses yet. Add them, or pro forma figures, on the Properties tab.`)),
-      ...(M.deals ? M.deals.notes.map((t) => h("li", {}, t)).concat(M.deals.deals.filter((d) => d.status !== "closed").map((d) => h("li", {}, `Planned: ${d.name}, from ${fmtDate(d.closeDate)}. Its loan proceeds, price and fix-up money are in the cash and net worth figures, not in after-tax cash flow.`))) : []),
+      ...(M.deals ? M.deals.notes.map((t) => h("li", {}, t)).concat(M.deals.deals.filter((d) => d.status !== "closed").map((d) => h("li", {}, `Planned: ${d.name}, from ${fmtDate(d.closeDate)}. Its loan proceeds, price and fix-up money are in the cash, Schwab and net worth figures, not in after-tax cash flow.`))) : []),
+      ...(M.moved ? [h("li", {}, `Left after the planned deals: ${usd(M.moved.toSchwab)} moves into Schwab in ${ymLabel(M.moved.ym)}. It's assumed to earn ${M.leftYield.toFixed(2)}%* a year. Fix-up costs are assumed to be paid from it first*, then from rent and other cash${M.usedUp ? `; it runs out in ${ymLabel(M.usedUp.ym)}` : ""}. Change this under Assumptions, or on the purchase's card on Planned Deals.`)] : []),
       h("li", {}, `Loans: ${M.debts.length} open. Amortizing loans follow their schedules${asm.refiBalloons ? "; balloons are assumed refinanced on the same terms" : "; balloons are paid in full when due"}. Floating rates ${asm.fedShift ? `move ${asm.fedShift > 0 ? "+" : ""}${asm.fedShift}% from` : "stay at"} today's Fed Funds level.`),
       h("li", {}, `Taxes: Income tab rates (${pct(M.R.ordinary)} ordinary all-in). Taxes are ${asm.taxTiming === "quarterly" ? "paid as quarterly estimates in April, June, September and January" : "set aside evenly each month"}. These are estimates of the tax on these sources only, not a full return.`)));
 
@@ -824,6 +840,7 @@
         pick("rentalTax", "Rental income", [["passive", "Passive: losses carried forward"], ["offset", "Losses offset other income"]]),
         numIn("priorPassiveLoss", "Suspended passive losses from prior years $", "100"),
         pick("taxTiming", "Tax timing", [["monthly", "Set aside each month"], ["quarterly", "Quarterly estimates"]]),
+        pick("dealCashTo", "Cash left after planned deals", [["schwab", "Goes into Schwab"], ["cash", "Keep as cash"]], "Once the purchase closes"),
         numIn("startCash", "Other cash on hand today $", "1000")),
       h("p", { class: "note" }, "Tax rates come from the Income tab's tax assumptions. Property rent, expenses, cap rates and depreciation inputs are on the Properties tab; loans on the Admin tab."));
     const msg = h("span", { class: "note inline", role: "status" });
