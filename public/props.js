@@ -245,8 +245,10 @@
     load().then(() => draw(root)).catch((e) => { if (e.message !== "signed out") root.replaceChildren(sheet("Properties", e.message)); });
   }
 
-  function draw(root) {
-    const redraw = () => draw(root);
+  // `only`: draw one building inside its own tab (public/buildings.js), without the property buttons; `after` redraws that tab.
+  function draw(root, { only, after } = {}) {
+    if (only) curProp = only;
+    const redraw = () => (only ? (after ? after() : draw(root, { only })) : draw(root));
     listeners.clear();
     listeners.add(redraw);
     const visible = (data.order || Object.keys(data.properties)).filter((id) => data.properties[id] && data.properties[id].status !== "archived");
@@ -254,7 +256,7 @@
     if (!curProp) { root.replaceChildren(sheet("Properties", "No properties are on the balance sheet. Add one on the Overview (type it as real estate) and it opens here.")); return; }
     const p = data.properties[curProp];
     const s = sheet("Properties", "Each building added on the Overview: profile and use mix, tenants and rent from the bank feed, leases read by AI, loans and the property metrics, then the building details, mortgage and ledger. Everything saves for both of you.");
-    s.append(propChips(redraw));
+    if (only) s.replaceChildren(); else s.append(propChips(redraw));
     root.replaceChildren(s);
     if (p.status !== "active") return comingSoon(s, p);
 
@@ -552,7 +554,7 @@
   window.BSProps = {
     tabs: [{ slug: "properties", name: "Properties" }],
     render,
-    load, get data() { return data; }, catType, schedule, between, balanceOn, propChips,
+    load, drawOne: (root, id, after) => draw(root, { only: id, after }), get data() { return data; }, catType, schedule, between, balanceOn, propChips,
     // Reload and redraw the open Properties view (after a change saved somewhere else, e.g. a lease approved).
     async reload() { await load(true); [...listeners].forEach((f) => f()); return data; },
     get current() { return curProp; }, set current(v) { curProp = v; try { sessionStorage.setItem("bs-prop", v); } catch {} },

@@ -126,7 +126,7 @@
     { match: (n) => /^Real #/i.test(n), group: "Workbook" },
   ];
   // Main tab bar order; anything else not in Other follows.
-  const MAIN = ["overview", "@dash", "cashflow", "deals", "taxplan", "ai", "canvass", "admin"];
+  const MAIN = ["overview", "chestnut", "main", "chicago", "@dash", "cashflow", "deals", "taxplan", "ai", "canvass", "admin"];
   let otherItems = [];
   let menu = null, menuY = 0;
   function closeMenu() {
@@ -176,7 +176,8 @@
   const txnTabs = () => (window.BSTxns ? window.BSTxns.tabs.map((t) => ({ ...t, render: (r) => window.BSTxns.render(t.slug, r) })) : []);
   const canvassTabs = () => (window.BSCanvass ? window.BSCanvass.tabs.map((t) => ({ ...t, render: (r) => window.BSCanvass.render(t.slug, r) })) : []);
   const dealTabs = () => (window.BSDeals ? window.BSDeals.tabs.map((t) => ({ ...t, render: (r) => window.BSDeals.render(t.slug, r) })) : []);
-  const workTabs = () => wealthTabs().concat(dealTabs()).concat(splitTabs()).concat(aiTabs()).concat(canvassTabs()).concat(propTabs()).concat(window.BSWork ? window.BSWork.tabs.map((t) => ({ ...t, render: (r) => window.BSWork.render(t.slug, r) })) : []).concat(inputTabs()).concat(txnTabs());
+  const buildingTabs = () => (window.BSBuildings ? window.BSBuildings.tabs.map((t) => ({ slug: t.slug, name: t.name, render: (r) => window.BSBuildings.render(t.slug, r) })) : []);
+  const workTabs = () => wealthTabs().concat(buildingTabs()).concat(dealTabs()).concat(splitTabs()).concat(aiTabs()).concat(canvassTabs()).concat(propTabs()).concat(window.BSWork ? window.BSWork.tabs.map((t) => ({ ...t, render: (r) => window.BSWork.render(t.slug, r) })) : []).concat(inputTabs()).concat(txnTabs());
 
   function show(slug) {
     if (!slug && window.BSWealth) slug = "overview"; // the Overview is the landing page
@@ -226,7 +227,7 @@
     document.head.append(sc);
   }));
   const loadWork = Promise.all([loadScript("/props.js", window.BSProps), loadScript("/propx.js", window.BSPropX), loadScript("/workspace.js", window.BSWork), loadScript("/ai.js", window.BSAI), loadScript("/bsheet.js", window.BSBalance),
-    loadScript("/attention.js", window.BSAttention), loadScript("/wealth.js", window.BSWealth), loadScript("/split.js", window.BSSplit), loadScript("/inputs.js", window.BSInputs), loadScript("/txns.js", window.BSTxns), loadScript("/canvass.js", window.BSCanvass), loadScript("/deals.js", window.BSDeals)]);
+    loadScript("/attention.js", window.BSAttention), loadScript("/wealth.js", window.BSWealth), loadScript("/split.js", window.BSSplit), loadScript("/inputs.js", window.BSInputs), loadScript("/txns.js", window.BSTxns), loadScript("/canvass.js", window.BSCanvass), loadScript("/deals.js", window.BSDeals), loadScript("/buildings.js", window.BSBuildings)]);
 
   // The AI Assistant saved something: reload the data behind the affected tabs.
   window.addEventListener("bs:data-changed", (e) => {
