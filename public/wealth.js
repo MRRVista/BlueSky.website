@@ -304,7 +304,7 @@
     const allFlow = props.map((pv) => withEstimates(pv, debts)), flow = allFlow.filter((p) => on(p.id));
     const income = investmentIncome(ctx, asm, { asm, pos, mv0, props, debts }, { amount: inc0, basis: incBasis, est: !!(held && held.assumed.length) });
     const accounts = income.parts; // every account that pays into the forecast, counted or not
-    income.parts = accounts.filter((p) => on(p.id));
+    income.parts = accounts.filter((p) => on(p.id)); income.accounts = accounts;
     inc0 = sum(income.parts, (p) => p.amount);
 
     // Planned deals: a refinance, purchase or project that starts in its own month. They never touch today's figures.
@@ -524,7 +524,7 @@
     const { M, Y1 } = await snapshot();
     return Object.fromEntries(M.props.map((pv) => { const f = cardFigures(M, pv, Y1), n = (v) => Math.round(v || 0); return [pv.id, { rent: f.E || pv.src === "actual" ? n(f.pv2.gross) : 0, opex: n(f.pv2.opex), interest: n(f.c.interest), debt: n(f.debt), value: n(f.V) }]; }).concat(M.homes.map((x) => { const d = M.debts.filter((y) => y.secures === x.id); return [x.id, { rent: 0, opex: 0, interest: Math.round(sum(d, (y) => (y.balance * (y.rate || 0)) / 100)), debt: Math.round(sum(d, (y) => y.balance)), value: Math.round(x.value || 0) }]; })));
   }
-  window.BSWealthModel = { isHome, estimateFor, yearFigures, buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
+  window.BSWealthModel = { isHome, estimateFor, cardFigures, yearFigures, buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
 
   /* ======================= OVERVIEW ======================= */
   const entName = (M, id) => (id === "portfolio" ? (M.income.parts.some((p) => p.id !== "portfolio") ? "Accounts" : "Schwab …965") : id === "other" ? (M.homes.length ? "Home and other" : "Other") : (M.props.concat(M.plannedProps || []).find((p) => p.id === id) || {}).name || id);

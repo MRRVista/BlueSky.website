@@ -8,3 +8,7 @@
 .inp .inp-nav .pb { text-decoration: none; }
 .inp .tax-field input[type="text"] { color: #0c1c36; }
 .inp h4.inc-head .ws-pill { margin-left: 0.5rem; vertical-align: middle; }
+.inp td .inp-edit { display: flex; gap: 0.6rem; align-items: center; justify-content: flex-end; white-space: nowrap; }
+.inp td .inp-edit input { max-width: 9rem; text-align: right; }
+.inp tr.inp-sub td:first-child { padding-left: 1.75rem; color: #4a5b78; }
+.inp ::placeholder { color: #6b7a94; opacity: 1; }
