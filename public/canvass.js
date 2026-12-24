@@ -81,10 +81,10 @@
       try {
         const P = ctx.props;
         D.properties = (P ? P.order || Object.keys(P.properties) : []).filter((id) => P.properties[id] && P.properties[id].status === "active").map((id) => {
-          const p = P.properties[id], mv = (M.props || []).find((x) => x.id === id);
+          const p = P.properties[id], mv = (M.props || []).concat(M.homes || []).find((x) => x.id === id);
           const cutoff = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10), byCat = {};
           (p.entries || []).filter((e) => e.date > cutoff).forEach((e) => { byCat[e.category] = (byCat[e.category] || 0) + e.amount; });
-          return { id, assetKey: `sys:prop:${id}`, name: p.name, building: flat(p.building), profile: flat(p.profile), mortgageOnPropertiesTab: p.mortgage ? flat(p.mortgage) : null, model: mv ? flat(mv, ["id", "name"]) : null,
+          return { id, assetKey: `sys:prop:${id}`, name: p.name, ...(mv && mv.home ? { primaryHome: true } : {}), building: flat(p.building), profile: flat(p.profile), mortgageOnPropertiesTab: p.mortgage ? flat(p.mortgage) : null, model: mv ? flat(mv, ["id", "name"]) : null,
             tenants: (p.tenants || []).filter((t) => t.status === "active").map((t) => ({ name: t.name, suite: t.suite || null, expectedMonthlyRent: t.expected ?? null })),
             leases: (p.leases || []).slice(0, 40).map((l) => ({ tenant: l.tenant, suite: l.suite, sf: l.sf, useType: l.useType, commencement: l.commencement, expiration: l.expiration, leaseType: l.leaseType, securityDeposit: l.securityDeposit,
               rentSchedule: (l.rentSchedule || []).slice(0, 30), renewalOptions: (l.renewalOptions || []).map((r) => ({ term: r.term, noticeBy: r.noticeBy })) })),

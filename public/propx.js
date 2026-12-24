@@ -143,7 +143,7 @@
     const d = today();
     for (const id of data.order || Object.keys(data.properties)) {
       const p = data.properties[id];
-      if (!p || p.status !== "active") continue;
+      if (!p || p.status !== "active" || (p.profile || {}).useType === "home") continue;
       const go = () => { if (!window.BSProps) return; window.BSProps.current = id; location.hash = window.BSProps.href(id); };
       // Everything that only needs confirming goes on one line per building.
       const n = (k, one, many) => (k ? `${k} ${k === 1 ? one : many}` : null), rv = (p.review || []).length, moved = (p.suggestAccounts || []).length;
@@ -745,7 +745,7 @@
       h("h4", { class: "inc-head" }, "Debt terms"),
       h("div", { class: "ws-row" }, field("Covenants", f.covenants, "e.g. DSCR ≥ 1.25×, tested annually"), field("Rate reset date", f.rateResetDate)),
       h("h4", { class: "inc-head" }, "Tax basis"),
-      h("p", { class: "note" }, basis ? `Depreciable basis ${usd(basis)} (price less ${b.landPct ?? 20}% land, plus improvements) over ${life} years: ${usd(basis / life)} a year. Edit the purchase price, land share and placed-in-service date in Building details; cost segregation detail is on the Inputs tab.` : "Add the purchase price and land share in Building details to see depreciation."),
+      h("p", { class: "note" }, (b.depSchedule || []).length ? `Depreciation follows the ${b.depSchedule.length}-line schedule on the Inputs tab.` : basis ? `Depreciable basis ${usd(basis)} (price less ${b.landPct ?? 20}% land, plus improvements) over ${life} years: ${usd(basis / life)} a year. Edit the purchase price, land share and placed-in-service date in Building details; cost segregation detail is on the Inputs tab.` : "Add the purchase price and land share in Building details to see depreciation."),
       h("div", { class: "ws-row" }, field("Cost segregation", f.costSeg), field("1031 exchange history", f.exchange1031)),
       h("h4", { class: "inc-head" }, "Reserves and leasing costs"),
       h("div", { class: "ws-row" }, field("Capex reserve balance $", f.capexReserve)),

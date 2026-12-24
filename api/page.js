@@ -71,7 +71,7 @@ function uploadPage(email) {
         <div class="dropzone" id="drop" tabindex="0" role="button" aria-describedby="drop-hint">
           <p><strong>Drop files here</strong> or click to choose</p>
           <p class="note" id="drop-hint">CSV straight from Schwab (or saved as Excel), monthly statement PDFs, and the 5100 Main report workbook. Drop several at once; each is identified from its contents, not its file name.</p>
-          <input type="file" id="file" accept=".csv,.xlsx,.xls,.pdf,text/csv,application/pdf" multiple hidden>
+          <input type="file" id="file" accept=".json,.csv,.xlsx,.xls,.pdf,text/csv,application/pdf" multiple hidden>
         </div>
         <div id="results" class="results" role="status" aria-live="polite"></div>
         <div id="stmts"></div>

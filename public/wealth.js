@@ -131,6 +131,13 @@
   }
 
   /* ---------- properties ---------- */
+  // The type picked on the Overview decides it. A primary home has a value and a mortgage, but no rent, operating expenses or depreciation.
+  const isHome = (p) => !!(p && p.profile && p.profile.useType === "home");
+  function homeView(id, D) {
+    const p = D.properties[id], b = p.building || {};
+    const value = b.currentValue > 0 ? b.currentValue : b.purchasePrice > 0 ? b.purchasePrice : null;
+    return { id, name: p.name, p, b, home: true, value, valueBasis: b.currentValue > 0 ? `primary home, entered${b.valueAsOf ? ` ${fmtDate(b.valueAsOf)}` : ""}` : value ? "primary home, at its cost" : "", costs: b.homeCosts || 0 };
+  }
   function propertyView(id, D) {
     const B = window.BSProps, p = D.properties[id], b = p.building || {};
     const t = today(), from = addMonths(t, -12);
@@ -153,12 +160,14 @@
     else if (b.purchasePrice > 0) { value = b.purchasePrice; valueBasis = "purchase price (no value or cap rate entered)"; }
     // depreciation
     const life = b.propertyType === "commercial" || b.propertyType === "mixed" ? 39 : 27.5;
-    const basis = b.purchasePrice > 0 ? b.purchasePrice * (1 - (b.landPct ?? 20) / 100) + (b.improvements || 0) : 0;
-    const pis = b.placedInService || b.purchaseDate || null;
-    const depAnnual = basis ? basis / life : 0;
+    // The filed depreciation schedule (Inputs page) when there is one: only what is still being written off counts.
+    const Sch = b.depSchedule || [], left = Sch.filter((a) => a.life >= 27.5 || (a.placedInService && +t.slice(0, 4) < +a.placedInService.slice(0, 4) + a.life)).map((a) => ({ ...a, open: a.cost * (1 - (a.bonusPct || 0) / 100) }));
+    const basis = Sch.length ? sum(left, (a) => a.open) : b.purchasePrice > 0 ? b.purchasePrice * (1 - (b.landPct ?? 20) / 100) + (b.improvements || 0) : 0;
+    const pis = (Sch.length && Sch.filter((a) => a.life >= 27.5).map((a) => a.placedInService).filter(Boolean).sort()[0]) || b.placedInService || b.purchaseDate || null;
+    const depAnnual = Sch.length ? sum(left, (a) => a.open / a.life) : basis ? basis / life : 0;
     const depEnd = pis ? addMonths(pis, Math.round(life * 12)) : null;
     return { id, name: p.name, p, b, src, bank, unconfirmed, rentMonths, potential, gross, opex, noi, cap, value, valueBasis, life, depBasis: basis, depAnnual, depStart: pis, depEnd,
-      landAssumed: b.landPct == null && basis > 0, t12: { ...T12, rent: T12.rent + wait.rent, costs: T12.costs - (bank ? bank.ledgerCapital : 0) + wait.costs } };
+      landAssumed: !Sch.length && b.landPct == null && basis > 0, scheduled: Sch.length > 0, t12: { ...T12, rent: T12.rent + wait.rent, costs: T12.costs - (bank ? bank.ledgerCapital : 0) + wait.costs } };
   }
 
   /* ---------- debts ---------- */
@@ -266,7 +275,9 @@
     }
 
     // properties
-    const props = D ? (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status === "active").map((id) => propertyView(id, D)) : [];
+    const activeIds = D ? (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status === "active") : [];
+    const props = activeIds.filter((id) => !isHome(D.properties[id])).map((id) => propertyView(id, D));
+    const homes = activeIds.filter((id) => isHome(D.properties[id])).map((id) => homeView(id, D)); // on the balance sheet; costs are personal
     const soon = D ? (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status === "coming-soon").map((id) => D.properties[id].name) : []; // archived buildings were removed on purpose
 
     // debts (the balance sheet drops removed loans, applies Plaid balances and adds liabilities entered on the Overview)
@@ -354,6 +365,7 @@
           e.other += a; r.custom += a;
           if (i.tax === "ordinary" || i.tax === "deductible") r.customTaxable += a;
         });
+        homes.forEach((x) => { const a = (x.costs / 12) * Math.pow(1 + asm.expenseGrowth / 100, yr); if (a) { E("other").other -= a; r.custom -= a; } });
         r.tax = taxByMonth ? taxByMonth[k] || 0 : 0;
         r.preTax = r.portIncome + r.rent - r.opex - r.interest - r.principal - r.balloon + r.custom;
         r.net = r.preTax - r.tax;
@@ -373,7 +385,7 @@
         r.cash = cash;
         r.debtBal = sum(st, (s) => Math.max(s.bal, 0));
         r.debtBy = Object.fromEntries(st.map((s) => [s.d.id, Math.max(s.bal, 0)]));
-        r.propValue = sum(props, (pv) => (pv.value || 0) * Math.pow(1 + asm.valueGrowth / 100, (k + 1) / 12)) + (deals ? deals.valueAt(ym) : 0);
+        r.propValue = sum(props.concat(homes), (pv) => (pv.value || 0) * Math.pow(1 + asm.valueGrowth / 100, (k + 1) / 12)) + (deals ? deals.valueAt(ym) : 0);
         r.netWorth = r.portValue + r.propValue + cash - r.debtBal;
         rows.push(r);
       });
@@ -439,7 +451,7 @@
     const assets = [];
     if (pos) assets.push({ id: "portfolio", name: "Schwab account …965", value: mv0, basis: `${pos.holdings.length} holdings, ${fmtDate(pos.asOf)} positions` });
     if (pos && pos.cash > 0) assets.push({ id: "portfolio-cash", name: "Schwab cash", value: pos.cash, basis: fmtDate(pos.asOf), group: "portfolio" });
-    props.forEach((pv) => assets.push({ id: pv.id, name: pv.name, value: pv.value || 0, basis: pv.value ? pv.valueBasis : "no value yet: add a cap rate or value on the building's tab", missing: !pv.value }));
+    props.concat(homes).forEach((pv) => assets.push({ id: pv.id, name: pv.name, value: pv.value || 0, basis: pv.value ? pv.valueBasis : "no value yet: add a cap rate or value on the building's tab", missing: !pv.value }));
     if (asm.startCash) assets.push({ id: "cash", name: "Other cash", value: asm.startCash, basis: "Cash Flow assumptions" });
     // Accounts outside …965 (IRA and others) from the Inputs page.
     const extra = window.BSInputs && window.BSInputs.accountsForOverview ? window.BSInputs.accountsForOverview() : [];
@@ -451,11 +463,11 @@
     const star = { portfolio: { inc: income.parts.some((p) => p.est) || (!!moved && leftYield > 0) } };
     flow.forEach((pv) => { if (pv.est && !(deals && deals.schedule[pv.id])) star[pv.id] = { inc: !!pv.est.star.rent, opex: !!pv.est.star.opex }; });
     debts.forEach((d) => { if (d.estPayment) (star[d.secures] = star[d.secures] || {}).principal = true; });
-    const M = { star, income, moved, leftYield, usedUp: moved ? rows.find((r) => r.ym > moved.ym && r.dealDraw > 0 && r.leftover < 0.5) || null : null, flow, asm, months, rows, tax: tx, props, plannedProps, deals, soon, debts: debtToday, assets, totalAssets, totalDebt, netWorth: totalAssets - totalDebt,
+    const M = { star, income, moved, leftYield, usedUp: moved ? rows.find((r) => r.ym > moved.ym && r.dealDraw > 0 && r.leftover < 0.5) || null : null, flow, asm, months, rows, tax: tx, props, homes, plannedProps, deals, soon, debts: debtToday, assets, totalAssets, totalDebt, netWorth: totalAssets - totalDebt,
       mv0, inc0, incBasis, pos, PT, R, custom, startYM };
     // Today's totals follow the balance sheet (rows removed there, Plaid accounts and manual entries added there).
     if (window.BSBalance && ctx.balance) {
-      try { const T = window.BSBalance.compute(M); M.totalAssets = T.totalAssets; M.totalDebt = T.totalLiab; M.netWorth = T.netWorth; M.otherAssets = T.totalAssets - (mv0 + (pos && pos.cash > 0 ? pos.cash : 0)) - sum(props, (p) => p.value || 0) - (asm.startCash || 0);
+      try { const T = window.BSBalance.compute(M); M.totalAssets = T.totalAssets; M.totalDebt = T.totalLiab; M.netWorth = T.netWorth; M.otherAssets = T.totalAssets - (mv0 + (pos && pos.cash > 0 ? pos.cash : 0)) - sum(props.concat(homes), (p) => p.value || 0) - (asm.startCash || 0);
         // Accounts outside the forecast (IRAs, bank accounts, anything added by hand) are carried at today's value.
         rows.forEach((r) => { r.otherAssets = M.otherAssets; r.netWorth += M.otherAssets; }); }
       catch (e) { console.error("balance sheet totals", e); }
@@ -484,13 +496,13 @@
   // A year of each owned building as its own tab shows it (Tax Plan and Valuation). Rent is 0 when the tab itself uses the pro forma.
   async function yearFigures() {
     const { M, Y1 } = await snapshot();
-    return Object.fromEntries(M.props.map((pv) => { const f = cardFigures(M, pv, Y1), n = (v) => Math.round(v || 0); return [pv.id, { rent: f.E || pv.src === "actual" ? n(f.pv2.gross) : 0, opex: n(f.pv2.opex), interest: n(f.c.interest), debt: n(f.debt), value: n(f.V) }]; }));
+    return Object.fromEntries(M.props.map((pv) => { const f = cardFigures(M, pv, Y1), n = (v) => Math.round(v || 0); return [pv.id, { rent: f.E || pv.src === "actual" ? n(f.pv2.gross) : 0, opex: n(f.pv2.opex), interest: n(f.c.interest), debt: n(f.debt), value: n(f.V) }]; }).concat(M.homes.map((x) => { const d = M.debts.filter((y) => y.secures === x.id); return [x.id, { rent: 0, opex: 0, interest: Math.round(sum(d, (y) => (y.balance * (y.rate || 0)) / 100)), debt: Math.round(sum(d, (y) => y.balance)), value: Math.round(x.value || 0) }]; })));
   }
-  window.BSWealthModel = { estimateFor, yearFigures, buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
+  window.BSWealthModel = { isHome, estimateFor, yearFigures, buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
 
   /* ======================= OVERVIEW ======================= */
-  const entName = (M, id) => (id === "portfolio" ? "Portfolio" : id === "other" ? "Other" : (M.props.concat(M.plannedProps || []).find((p) => p.id === id) || {}).name || id);
-  const securedName = (M, id) => (id === "portfolio" ? "Schwab portfolio" : id === "other" ? "Other / unsecured" : (M.props.concat(M.plannedProps || []).find((p) => p.id === id) || {}).name || id);
+  const entName = (M, id) => (id === "portfolio" ? "Portfolio" : id === "other" ? (M.homes.length ? "Home and other" : "Other") : (M.props.concat(M.plannedProps || []).find((p) => p.id === id) || {}).name || id);
+  const securedName = (M, id) => (id === "portfolio" ? "Schwab portfolio" : id === "other" ? "Other / unsecured" : (M.props.concat(M.homes, M.plannedProps || []).find((p) => p.id === id) || {}).name || id);
 
   async function renderOverview(root) {
     root.replaceChildren(sheet("Overview", "Loading…"));
@@ -502,7 +514,7 @@
     const toast = (msg, kind = "ok") => { const t = h("div", { class: `ws-toast ${kind}`, role: "status" }, msg); s.prepend(t); setTimeout(() => t.remove(), kind === "err" ? 7000 : 2500); };
     const BS = window.BSBalance && ctx.balance ? window.BSBalance.render(M, () => renderOverview(root), toast) : null;
     const T = BS ? BS.totals : { totalAssets: M.totalAssets, totalLiab: M.totalDebt, netWorth: M.netWorth };
-    const realEstate = BS ? sum(T.assets.filter((a) => a.key.startsWith("sys:prop:") || ["home", "reresi", "reoffice", "remedical", "reretail", "remixed", "strental", "realestate2"].includes(a.type)), (a) => a.value) : sum(M.props, (p) => p.value || 0);
+    const realEstate = BS ? sum(T.assets.filter((a) => a.key.startsWith("sys:prop:") || ["home", "reresi", "reoffice", "remedical", "reretail", "remixed", "strental", "realestate2"].includes(a.type)), (a) => a.value) : sum(M.props.concat(M.homes), (p) => p.value || 0);
 
     s.append(kpis([
       { label: "Net worth", value: usdK(T.netWorth), sub: `${usdK(T.totalAssets)} assets − ${usdK(T.totalLiab)} liabilities`, lead: true },
@@ -642,7 +654,7 @@
       ["Break-even occupancy", pct(pv.potential ? (pv.opex + ds) / pv.potential : null) + (pv.potential ? any : ""), "share of rent needed to cover expenses and debt"],
       ...(b.squareFeet ? [["Value per square foot", usd(V && V / b.squareFeet), `${Number(b.squareFeet).toLocaleString()} sq ft`]] : []),
       ...(b.units ? [["Value per unit", usd(V && V / b.units), `${b.units} units`]] : []),
-      ["Depreciation", pv.depAnnual ? `${usd(pv.depAnnual)} / yr` : "—", pv.depAnnual ? `${pv.life}-year, basis ${usd(pv.depBasis)}${pv.landAssumed ? " (land assumed 20%)" : ""}` : "add the purchase price and date"],
+      ["Depreciation", pv.depAnnual ? `${usd(pv.depAnnual)} / yr` : "—", pv.depAnnual ? `${pv.scheduled ? "from the depreciation schedule" : `${pv.life}-year`}, basis ${usd(pv.depBasis)}${pv.landAssumed ? " (land assumed 20%)" : ""}` : "add the purchase price and date"],
     ];
     wrap.append(table([{ label: "Measure", get: (r) => r[0] }, { label: "Value", num: 1, get: (r) => r[1] }, { label: "", get: (r) => h("span", { class: "muted small" }, r[2]) }], metrics));
     if (pv.noi > 0) {
@@ -767,7 +779,7 @@
     s.append(section("Net worth path", `Portfolio grows ${asm.priceGrowth}% a year, real estate ${asm.valueGrowth}% a year; loans follow their schedules and cash builds from the forecast.`));
     const { box: b3, canvas: c3 } = chartBox(300);
     s.append(b3);
-    const pts = [{ label: "Today", port: M.mv0 + (M.pos && M.pos.cash > 0 ? M.pos.cash : 0), prop: sum(M.props, (p) => p.value || 0), cash: (asm.startCash || 0) + (M.otherAssets || 0), debt: M.totalDebt, nw: M.netWorth }]
+    const pts = [{ label: "Today", port: M.mv0 + (M.pos && M.pos.cash > 0 ? M.pos.cash : 0), prop: sum(M.props.concat(M.homes), (p) => p.value || 0), cash: (asm.startCash || 0) + (M.otherAssets || 0), debt: M.totalDebt, nw: M.netWorth }]
       .concat((one ? yr.slice(-1) : yr).map((x) => ({ label: x.y, port: x.end.portValue, prop: x.end.propValue, cash: x.end.cash + (M.otherAssets || 0), debt: x.end.debtBal, nw: x.end.netWorth })));
     draw(c3, { type: "bar", data: { labels: pts.map((p) => (p.label === "Today" ? "Today" : `End ${p.label}`)), datasets: [
       { label: "Portfolio", data: pts.map((p) => p.port), backgroundColor: C.green, stack: "n" },

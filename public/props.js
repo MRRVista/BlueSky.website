@@ -289,8 +289,10 @@
       }).catch((e) => console.error("property summary", e));
     }
 
-    if (window.BSPropX) s.append(window.BSPropX.sections(p, curProp, run, data));
-    s.append(section("Building, mortgage and ledger"));
+    const isHome = (p.profile || {}).useType === "home";
+    if (isHome) s.append(h("p", { class: "note" }, `${p.name} is typed as the primary home on the Overview, so it has no rent, operating expenses or depreciation. Its mortgage interest and property tax count as itemized deductions on the Tax Plan; enter the property tax and cost basis on the Inputs page.`));
+    if (window.BSPropX && !isHome) s.append(window.BSPropX.sections(p, curProp, run, data));
+    s.append(section(isHome ? "Home, mortgage and ledger" : "Building, mortgage and ledger"));
     s.append(buildingSection(p, run));
     s.append(mortgageSection(p, run));
     s.append(ledgerSection(root, p, run));

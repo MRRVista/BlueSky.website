@@ -77,11 +77,12 @@
   let propsRequested = false;
   const LAYERS = [["portfolio", "Portfolio only"], ["rents", "+ Rents"], ["full", "+ Rents, costs & mortgage"]];
   // Property cash flows between two dates for the selected layer (null when only the portfolio is shown).
+  const home = (p) => (p.profile || {}).useType === "home"; // a primary home has no rents to add
   function propLayer(lo, hi) {
     const B = window.BSProps;
     if (gLayer === "portfolio" || !B || !B.data) return null;
     const p = B.data.properties[B.current];
-    if (!p || p.status !== "active") return null;
+    if (!p || p.status !== "active" || home(p)) return null;
     const x = B.between(B.current, lo, hi);
     // Bank transactions the site recognized count here too, as on the building's own tab.
     const wait = window.BSPropX ? window.BSPropX.recognized(p, lo, hi) : { rent: 0, costs: 0, n: 0 };
@@ -100,9 +101,9 @@
       if (!B || !B.data) wrap.append(h("p", { class: "note" }, B ? "Loading property data…" : "Property data isn't available."));
       else {
         const D = B.data;
-        if (!D.properties[B.current] || D.properties[B.current].status !== "active") B.current = (D.order || Object.keys(D.properties)).find((id) => D.properties[id].status === "active") || B.current;
+        if (!D.properties[B.current] || D.properties[B.current].status !== "active" || home(D.properties[B.current])) B.current = (D.order || Object.keys(D.properties)).find((id) => D.properties[id].status === "active" && !home(D.properties[id])) || B.current;
         wrap.append(h("div", { class: "periodbar", role: "group", "aria-label": "Property" }, h("span", { class: "pb-label" }, "Property"),
-          (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status !== "archived").map((id) => {
+          (D.order || Object.keys(D.properties)).filter((id) => D.properties[id].status !== "archived" && !home(D.properties[id])).map((id) => {
             const p = D.properties[id], soon = p.status !== "active", on = !soon && id === B.current;
             const b = h("button", { type: "button", class: "pb" + (on ? " on" : "") + (soon ? " soon" : ""), "aria-pressed": on ? "true" : "false", disabled: soon, title: soon ? `${p.name}: coming soon` : p.name },
               p.name, soon ? h("span", { class: "soon-tag" }, "Coming soon") : null);

@@ -351,7 +351,7 @@
         { label: "Loan to value", value: pct(a && a.value ? R.amount / a.value : null), sub: a ? `on ${usd(a.value)} today` : "pick the building" }, ...(R.dscr ? [{ label: "Coverage (DSCR)", value: mult(R.dscr), sub: d.minDscr ? `lender's minimum ${mult(n0(d.minDscr))}` : "" }] : [])]));
       if (!(d.payoffKeys || []).length && (d.payoff == null || d.payoff === "")) box.append(h("p", { class: "dl-warn" }, "No old loan is picked, so nothing is being paid off. Pick it below."));
       if (R.dscr && d.minDscr && R.dscr < n0(d.minDscr)) box.append(h("p", { class: "dl-warn" }, "Coverage is below the lender's minimum."));
-      const pv = M.props.find((p) => `sys:prop:${p.id}` === d.assetKey);
+      const pv = M.props.concat(M.homes || []).find((p) => `sys:prop:${p.id}` === d.assetKey);
       if (pv && !pv.gross && !pv.opex) box.append(h("p", { class: "dl-warn" }, d.noi > 0 ? `${pv.name} has no rent or expenses on the site yet. The Cash Flow tab uses the lender's net income of ${usd(d.noi)} a year until they're entered on the building's tab.` : `${pv.name} has no rent or expenses on the site yet, so the forecast shows this loan's payments with no income to pay them.`));
       if (R.cashOut < 0) box.append(h("p", { class: "dl-warn" }, "The new loan doesn't cover the payoff and costs."));
     } else if (d.kind === "purchase") {
