@@ -6,6 +6,8 @@ import { portfolioAccount, otherBuys, accountIncome } from "../lib/feeds.js";
 import { cachedDividends } from "../lib/eod.js";
 import { BALANCE_PATH } from "../lib/balance.js";
 import { withLots } from "../lib/schwablots.js";
+import { loadAccounts } from "../lib/schwabaccts.js";
+import { canLinkVista } from "../lib/handlers/balance.js";
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "private, no-store");
@@ -14,7 +16,7 @@ export default async function handler(req, res) {
   const portfolio = await withLots(await readJson(PORTFOLIO_PATH));
   if (!portfolio) return res.status(404).json({ error: "No account files have been uploaded yet." });
   // Buys in the other connected investment accounts (the IRA, Roths…) count for the wash-sale check.
-  let accounts = null, portfolioAccountId = null;
+  let accounts = null, portfolioAccountId = null, schwabAccounts = null;
   try {
     const [store, archive, bal, divs] = await Promise.all([readStore(), readArchive(), readJson(BALANCE_PATH, null), cachedDividends().catch(() => ({}))]);
     const acct = portfolioAccount(store, bal);
@@ -24,6 +26,7 @@ export default async function handler(req, res) {
     // A Plaid holding whose distributions were never read isn't one that pays nothing; the forecast treats them differently.
     if (portfolio.positions && portfolio.positions.source === "plaid") portfolio.positions.holdings.forEach((h) => { if (!h.yield && !divs[h.symbol]) h.yieldUnknown = true; });
     accounts = accountIncome(allAccounts(store), archive, divs, undefined, portfolioAccountId);
+    schwabAccounts = await loadAccounts({ balance: bal, plaidAccounts: allAccounts(store), archive, canLink: canLinkVista(session) });
   } catch (e) { console.error("other buys", e.message); }
-  return res.status(200).json({ ...computeAnalytics(portfolio), accountIncome: accounts, portfolioAccountId });
+  return res.status(200).json({ ...computeAnalytics(portfolio), accountIncome: accounts, portfolioAccountId, schwabAccounts });
 }
