@@ -39,8 +39,10 @@
       const b = id ? ctx.props.properties[id].building || {} : {};
       const s = page(h("p", { class: "lede" }, id ? [ctx.props.properties[id].name, b.address ? `, ${b.address}` : "", ". Everything on file for this building."] : "Not owned yet. Everything here is a plan and isn't counted in today's net worth."));
       root.replaceChildren(s);
-      if (pv && !pv.gross && !pv.opex) s.append(h("ul", { class: "ov-warn" }, h("li", {}, "No rent or expenses are on file for this building, so its income, coverage and returns show as zero. Enter them (or pro forma figures) under Building, below.")));
+      if (pv && !pv.gross && !pv.opex && !(pv.bank && pv.bank.any)) s.append(h("ul", { class: "ov-warn" }, h("li", {}, "No rent or expenses are on file for this building, so its income, coverage and returns show as zero. Enter them (or pro forma figures) under Building, below.")));
+      if (pv && pv.src === "actual" && pv.bank && pv.bank.open.n) s.append(h("ul", { class: "ov-warn" }, h("li", {}, window.BSPropX.openText(pv.bank))));
       if (pv) s.append(window.BSWealthModel.propertyCard(M, pv, Y1));
+      if (pv && pv.bank && pv.bank.any) s.append(window.BSPropX.bankSection(ctx.props.properties[id], pv, window.BSProps.catType));
       const key = id && `sys:prop:${id}`;
       const plan = window.BSDeals.embed({ root, M, T, after, full: !id, pick: (d) => (id ? d.assetKey === key : d.kind === "purchase" && t.re.test(d.name)) });
       if (plan) s.append(plan);
