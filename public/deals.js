@@ -347,8 +347,12 @@
     const { M, T } = ctx0, box = h("div");
     if (d.kind === "refi") {
       const today0 = payoffFrom(T)(d), R = refi(d, today0), a = T.assets.find((x) => x.key === d.assetKey);
+      // The same current rent and costs the building's tab and the forecast use.
+      const own = M.props.find((p) => `sys:prop:${p.id}` === d.assetKey), E = own && window.BSPropX && window.BSPropX.estimate ? window.BSPropX.estimate(own.p, own) : null, cover = E && E.noi > 0 && R.service > 0 ? E.noi / R.service : null;
       box.append(kpis([{ label: "Cash out", value: usd(R.cashOut), sub: `after ${usd(R.payoff)} payoff and ${usd(R.costs)} costs`, lead: true }, { label: "Monthly payment", value: usd(R.payment), sub: `${usd(R.service)} a year` }, { label: "Due at the end of the term", value: usd(R.balloon), sub: `${d.termYears || d.amortYears || "—"} years after the first payment` },
-        { label: "Loan to value", value: pct(a && a.value ? R.amount / a.value : null), sub: a ? `on ${usd(a.value)} today` : "pick the building" }, ...(R.dscr ? [{ label: "Coverage (DSCR)", value: mult(R.dscr), sub: d.minDscr ? `lender's minimum ${mult(n0(d.minDscr))}` : "" }] : [])]));
+        { label: "Loan to value", value: pct(a && a.value ? R.amount / a.value : null), sub: a ? `on ${usd(a.value)} today` : "pick the building" }, ...(R.dscr ? [{ label: "Coverage (DSCR)", value: mult(R.dscr), sub: d.minDscr ? `on the lender's net income; its minimum is ${mult(n0(d.minDscr))}` : "on the lender's net income" }] : []),
+        ...(cover ? [{ label: "Coverage on the building's own figures", value: mult(cover) + E.star.noi, sub: `${usd(E.gross)}${E.star.rent} rent less ${usd(E.opex)}${E.star.opex} costs` }] : [])]));
+      if (cover && d.minDscr && cover < n0(d.minDscr)) box.append(h("p", { class: "dl-warn" }, `On the building's own rent and costs, coverage would be ${mult(cover)}${E.star.noi}, below the lender's minimum of ${mult(n0(d.minDscr))}. The lender used ${usd(d.noi)} of net income; the site has ${usd(E.noi)}${E.star.noi}.`));
       if (!(d.payoffKeys || []).length && (d.payoff == null || d.payoff === "")) box.append(h("p", { class: "dl-warn" }, "No old loan is picked, so nothing is being paid off. Pick it below."));
       if (R.dscr && d.minDscr && R.dscr < n0(d.minDscr)) box.append(h("p", { class: "dl-warn" }, "Coverage is below the lender's minimum."));
       const pv = M.props.concat(M.homes || []).find((p) => `sys:prop:${p.id}` === d.assetKey);

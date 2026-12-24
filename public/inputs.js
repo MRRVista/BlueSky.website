@@ -85,7 +85,7 @@
   async function siteNow() {
     const { M, Y1, ctx } = await window.BSWealthModel.snapshot(true);
     if (!ctx.balance || !ctx.props) throw new Error("The balance sheet or the buildings didn't load.");
-    const T = window.BSBalance.compute(M), figures = await window.BSWealthModel.yearFigures().catch(() => ({}));
+    const T = window.BSBalance.compute(M), figures = await window.BSWealthModel.yearFigures(true).catch(() => ({}));
     const X = await api(`/api/inputs?view=tax&annualize=1&buildings=${encodeURIComponent(JSON.stringify(figures))}`).catch(() => null);
     return { M, Y1, T, X, B: ctx.balance, D: ctx.props, L: ctx.loans };
   }
@@ -333,7 +333,7 @@
     }
     if (!pv) return null;
     const F = window.BSWealthModel.cardFigures(M, pv, Y1), E = F.E, by = expenseLines(pv, E), dep = depOf(I, D, pid), tx = X && X.rentals.find((x) => x.id === pid);
-    const from = E ? "Last 12 months from the bank, with gaps filled" : pv.src === "proforma" ? "Pro forma*" : pv.unconfirmed ? "Last 12 months from the bank, not confirmed*" : "Last 12 months in the ledger";
+    const from = E ? (E.current ? "Current annual rent and last 12 months of costs, from the building's tab" : "Last 12 months from the bank, with gaps filled") : pv.src === "proforma" ? "Pro forma*" : pv.unconfirmed ? "Last 12 months from the bank, not confirmed*" : "Last 12 months in the ledger";
     add("Value", pv.value ? usd(pv.value) : "not on file", pv.value ? pv.valueBasis : "Enter one below");
     add(pv.src === "proforma" && !E ? "Rent, after vacancy" : "Rent collected", usd(F.pv2.gross) + F.S.rent, from);
     add("Operating expenses", usd(F.pv2.opex) + F.S.opex, from);
@@ -670,7 +670,7 @@
     let X;
     try {
       // Each building's year as its own tab shows it, so the plan and the building agree.
-      const figures = await window.BSWealthModel.yearFigures().catch(() => ({}));
+      const figures = await window.BSWealthModel.yearFigures(true).catch(() => ({}));
       X = await api(`/api/inputs?view=tax${annualize ? "&annualize=1" : ""}&buildings=${encodeURIComponent(JSON.stringify(figures))}`);
     } catch (e) { root.replaceChildren(sheet("Tax Plan", e.message)); return; }
     const s = sheet(`Tax Plan, ${X.year}`, "A full-year estimate of federal and Illinois tax on everything this site tracks: portfolio distributions and realized gains, margin interest, the buildings (rent, expenses, mortgage interest, depreciation and cost segregation), passive-loss limits, QBI and the 3.8% net investment income tax. Change any assumption on the Inputs page. A planning estimate to review with Jason, not tax advice.");
@@ -759,7 +759,7 @@
       tax: numIn(e.propertyTax || 0, "100"), ins: numIn(e.insurance || 0, "100"), rep: numIn(e.repairs || 0, "100"), util: numIn(e.utilities || 0, "100"), mgmt: numIn(e.managementPct || 0, "0.1"), res: numIn(e.reserves || 0, "100"), oth: numIn(e.other || (!typed ? Math.round(fromTab ? seen.opex : b.opexAnnual || 0) : 0), "100"),
       cap: numIn(b.capRate || 6.5, "0.05") };
     s.append(h("div", { class: "tax-form" },
-      field("Gross potential rent $ / yr", F.gross, roll ? "From the rent roll on the Inputs page" : fromTab ? "Last 12 months, from the building's tab" : "From the pro forma"), field("Vacancy & credit loss %", F.vac), field("Other income $ / yr", F.other, "Parking, laundry, fees"),
+      field("Gross potential rent $ / yr", F.gross, roll ? "From the rent roll on the Inputs page" : fromTab ? "From the building's tab" : "From the pro forma"), field("Vacancy & credit loss %", F.vac), field("Other income $ / yr", F.other, "Parking, laundry, fees"),
       field("Property tax $", F.tax), field("Insurance $", F.ins), field("Repairs & maintenance $", F.rep), field("Utilities $", F.util), field("Management % of collected", F.mgmt), field("Reserves $", F.res), field("Other expenses $", F.oth),
       field("Cap rate %", F.cap)));
     const out = h("div");
