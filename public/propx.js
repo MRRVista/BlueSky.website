@@ -258,7 +258,7 @@
       ], act));
       // collected vs expected, last 12 months
       const grid = table([{ label: "Tenant", get: (t) => t.name }].concat(months.map((m) => ({ label: ymLabel(m), num: 1, get: (t) => { const c = collectedFor(p, t, m); return c ? usd(c) : "—"; },
-        cls: (t) => { const e = expectedFor(p, t, m), c = collectedFor(p, t, m); return !e ? "none" : c >= e * 0.97 ? "paid" : m < ym || (m === ym && missed.has(t.id)) ? "short" : ""; } })))
+        cls: (t) => { const e = expectedFor(p, t, m), c = collectedFor(p, t, m); return !e ? "none" : c >= e * 0.97 ? "paid" : m < ym || (m === ym && missed.has(t.id)) ? "short" : ""; } })).reverse())
         .concat([{ label: "12 months", num: 1, get: (t) => usd(sum(months, (m) => collectedFor(p, t, m))) }]), act, "grid dgrid px-grid");
       sec.append(h("h4", { class: "inc-head" }, "Rent collected, last 12 months"), grid,
         h("p", { class: "note" }, "Green: paid in full. Red: short or missing against the expected rent (the lease schedule, or the confirmed amount)."));
@@ -379,8 +379,9 @@
     if (E && E.notes.some((n) => n.assumedCategory)) k.assumed = new Set(E.notes.map((n) => n.assumedCategory).filter(Boolean));
     const noiHere = lines[lines.length - 1].total;
     lines.push(...cats(false, true).map((l) => (k.assumed && k.assumed.has(l.label) ? { ...l, star: true, starred: l.v.map((v) => v !== 0) } : l)));
-    if (k.rows.length) sec.append(table([{ label: "", get: (r) => r.label }, { label: "12 months", num: 1, get: (r) => h("strong", {}, usd(r.total) + (r.star ? "*" : "")), raw: (r) => r.total }].concat(months.map((m, i) => ({ label: ymLabel(m), num: 1, get: (r) => (r.v[i] || r.starred[i] ? usd(r.v[i]) + (r.starred[i] ? "*" : "") : "—"), raw: (r) => r.v[i] }))), lines.map((l) => ({ ...l, _class: l.cls }))),
-      h("p", { class: "note" }, `The first and last months (${ymLabel(months[0])} and ${ymLabel(to)}) are partial.${k.rows.some((r) => r.capital) ? " Leasing commissions and capital work are listed under net operating income because they aren't operating expenses." : ""}`));
+    if (k.rows.length) sec.append(table([{ label: "", get: (r) => r.label }, { label: "12 months", num: 1, get: (r) => h("strong", {}, usd(r.total) + (r.star ? "*" : "")), raw: (r) => r.total }].concat(months.map((m, i) => ({ label: ymLabel(m), num: 1, get: (r) => (r.v[i] || r.starred[i] ? usd(r.v[i]) + (r.starred[i] ? "*" : "") : "—"), raw: (r) => r.v[i] })).reverse()), // newest month first
+       lines.map((l) => ({ ...l, _class: l.cls }))),
+      h("p", { class: "note" }, `${ymLabel(to)} and ${ymLabel(months[0])} are partial months.${k.rows.some((r) => r.capital) ? " Leasing commissions and capital work are listed under net operating income because they aren't operating expenses." : ""}`));
     // Full months with no rent on file are filled at the average of the months that have some, and labeled as an estimate.
     const full = months.slice(1, -1).concat(+today().slice(8, 10) >= 25 ? [to] : []), have = full.filter((m) => k.rows.some((r) => r.income && r.date.slice(0, 7) === m));
     if (!E && have.length >= 3 && have.length < full.length) {
@@ -397,7 +398,7 @@
     if (L && (L.transferIn || L.transferOut || L.loan)) sec.append(h("p", { class: "note" }, `Left out: ${usd(L.transferIn)} transferred in, ${usd(L.transferOut)} transferred out, ${usd(L.loan)} of loan payments${L.loanMonths ? ` in ${L.loanMonths} month${L.loanMonths === 1 ? "" : "s"}` : ""}${L.card ? ` and ${usd(L.card)} of card payments. Building costs charged to a card aren't in the figures above` : ""}.`));
     if ((p.standouts || []).length) sec.append(h("h4", { class: "inc-head" }, "Months that stand out"), h("p", { class: "note" }, `Rent far above or below the usual month (${usd(p.standouts[0].usual)}). A high month can include back rent, a security deposit or money that isn't rent.`),
       table([{ label: "Month", get: (r) => ymLabel(r.month), raw: (r) => r.month }, { label: "Rent", num: 1, get: (r) => usd(r.total), raw: (r) => r.total },
-        { label: "What the bank shows", get: (r) => (r.largest ? `Largest deposits: ${r.largest.map((x) => `${x.name} ${usd(x.amount)} (${fmtDate(x.date)})`).join(", ")}` : r.missing.length ? `No deposit from ${r.missing.join(", ")}` : "The usual payers paid less") }], p.standouts));
+        { label: "What the bank shows", get: (r) => (r.largest ? `Largest deposits: ${r.largest.map((x) => `${x.name} ${usd(x.amount)} (${fmtDate(x.date)})`).join(", ")}` : r.missing.length ? `No deposit from ${r.missing.join(", ")}` : "The usual payers paid less") }], p.standouts.slice().reverse()));
     return sec;
   }
 
