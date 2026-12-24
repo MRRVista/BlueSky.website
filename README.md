@@ -6,7 +6,7 @@ Blue Sky Investment Group — sign-in page and the 5100 Main Equity Strip report
 | Path | What it is |
 |---|---|
 | `/` | Sign-in page |
-| `/home` | Signed-in home: Overview (landing page), Performance, Income, Cash Flow, Planned Deals, Tax Plan, AI Assistant, Canvass, Admin, and an **Other** menu in three groups: Workspace (Properties, Documents, Inputs, Valuation, Account Split, Transactions, Discussion Topics, Watch Items), Dashboards (Dashboard - Historical, Dashboard - Forward, Income - Plan vs Real) and Workbook (Statement Log, Assumptions, Forecast Model, Loan & Closing, Schwab Tracker, Matt's, Real #s) |
+| `/home` | Signed-in home (default arrangement; see Layout settings): Overview (landing page), Performance, Income, Cash Flow, Planned Deals, Tax Plan, AI Assistant, Canvass, Admin, and an **Other** menu in three groups: Workspace (Properties, Documents, Inputs, Valuation, Account Split, Transactions, Discussion Topics, Watch Items), Dashboards (Dashboard - Historical, Dashboard - Forward, Income - Plan vs Real) and Workbook (Statement Log, Assumptions, Forecast Model, Loan & Closing, Schwab Tracker, Matt's, Real #s) |
 | `/upload` | Schwab exports, statement PDFs and the report workbook |
 | `/account` | Change password |
 | `/api/login`, `/api/logout`, `/api/me`, `/api/change-password` | Auth endpoints |
@@ -98,6 +98,13 @@ Old links `#gains` and `#tax` open the merged Performance and Income tabs.
 ## Properties, leases and metrics
 `public/props.js` + `public/propx.js`. Each property: profile (rentable/gross SF, use mix adding to 100%, equity invested), tagged bank accounts, tenants and a 12-month rent grid with missed-rent alerts, the To review list (post, split across categories or properties, transfer, ignore), leases, loans (Plaid liability detail where the lender reports it), property tax/insurance/basis/reserves, and metrics (occupancy, economic occupancy, rent/SF by use, NOI, opex ratio, WALT, concentration, DSCR, debt yield, LTV, cap rate, cash-on-cash, equity multiple).
 - **Leases** (`lib/handlers/leases.js`, queue `data/leases/pending.json`): bulk PDF upload on the Properties tab or the AI Assistant page; PDFs are filed in Documents (Property & leases), read one per request by Claude with a forced `record_lease` tool (fields with page numbers), matched to a property by address, and saved only after approval. Amendments apply to the lease they change. The **lease exhibit** shows the rent roll, expiration schedule and critical dates, exportable to Excel or printable.
+
+## Layout settings (changed by the AI Assistant)
+`public/layout.js`, `/api/layout` (`lib/handlers/layout.js`, rules in `lib/layout.js`, store `data/layout.json`). From its chat the assistant can rename, move, hide and group tabs; add headers, notes, links and dividers to a page; rename, move and hide sections; reword labels; set a banner, colors and text size. Shared by both sign-ins.
+- **Settings, not code.** They are saved as data and applied on top of each page after it draws itself (a `MutationObserver` on `#report`), so pages need no knowledge of them. Sections are found by heading text; when a heading is renamed in the code, a saved setting that names the old heading stops applying. The tab bar's default is built in `public/report.js` and passed through `BSLayout.arrange`.
+- **Figures are out of reach.** A label can be reworded, never a number, and Overview, AI Assistant and Canvass can't be hidden. Colors that would make the text unreadable are refused.
+- **Approval and undo.** Each request is checked, shown for approval, and saved as one step; the last 30 can be undone from the chat. `/home?layout=default` opens the site without any of it.
+- **Canvass from the chat.** The `canvass_tab` tool uses the same builder as the Canvass page and can give a tab its own place in the top bar (`#canvass:<id>`).
 
 ## Canvass
 `public/canvass.js`, `/api/canvass` (`lib/handlers/canvass.js`, store `data/canvass.json`). Matt and Jen build their own tabs by describing them; the Vistamark AI (the same model and `ANTHROPIC_API_KEY` as the AI Assistant; `CANVASS_MODEL` overrides it) writes each one and saves it with a forced `save_canvas` tool call. Tabs are shared between the two sign-ins, up to 40.

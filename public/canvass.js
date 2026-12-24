@@ -54,9 +54,10 @@
   let store = null, rootEl = null, loadErr = null;
   let current = null;            // tab id, or "new"
   let job = null;                // { kind: "create" | "revise", id, prompt, started }
+  let solo = null;               // the one tab on screen when it was opened from its own place in the tab bar
   let jobErr = null, draft = "", flash = null;
   try { current = localStorage.getItem("bs-canvass-tab") || null; } catch {}
-  const setCurrent = (id) => { current = id; try { localStorage.setItem("bs-canvass-tab", id || ""); } catch {} };
+  const setCurrent = (id) => { if (solo) return; current = id; try { localStorage.setItem("bs-canvass-tab", id || ""); } catch {} };
 
   /* ---------------- today's site data, as the tabs see it ---------------- */
   const cut = (s, n = 700) => (typeof s === "string" && s.length > n ? s.slice(0, n) + "…" : s);
@@ -176,7 +177,8 @@ ${tab.html}
   });
 
   /* ---------------- actions ---------------- */
-  const tabNow = () => (store && store.tabs.find((t) => t.id === current)) || null;
+  const tabNow = () => (store && store.tabs.find((t) => t.id === (solo || current))) || null;
+  const onScreen = () => rootEl && rootEl.isConnected && location.hash === (solo ? `#canvass:${solo}` : "#canvass");
   async function load(force) {
     if (store && !force) return store;
     store = await api();
@@ -293,7 +295,7 @@ ${tab.html}
       .catch((e) => { console.error(e); holder.replaceChildren(h("div", { class: "cv-err" }, "This tab couldn't be drawn. Refresh the page to try again.")); });
     const last = (t.history || [])[0];
     return h("div", {},
-      h("div", { class: "cv-head" }, h("h3", {}, t.name), actions),
+      h("div", { class: "cv-head" }, solo ? null : h("h3", {}, t.name), actions),
       t.summary ? h("p", { class: "note" }, t.summary) : null,
       h("p", { class: "note" }, `Built by ${who(t.createdBy)} ${fmtWhen(t.createdAt)}${last && last.at !== t.createdAt ? `. Last change: ${last.change} (${who(last.by)}, ${fmtWhen(last.at)})` : ""}`),
       flash ? h("div", { class: "cv-err", role: "alert" }, flash) : null,
@@ -305,29 +307,43 @@ ${tab.html}
   }
 
   function paint() {
-    if (!rootEl || !rootEl.isConnected) { if (tick) { clearInterval(tick); tick = null; } return; }
+    if (!onScreen()) { if (tick) { clearInterval(tick); tick = null; } return; }
     liveFrame = null; liveErrBox = null;
     const s = h("article", { class: "sheet dash ws cv" }, h("h2", {}, "Canvass"),
       h("p", { class: "lede" }, "Tabs you build yourselves. Describe what you want to see and the Vistamark AI writes the tab; every tab reads the site's live figures and is shared between Matt and Jen."));
     if (loadErr) { s.append(h("div", { class: "cv-err" }, loadErr)); rootEl.replaceChildren(s); return; }
     if (!store) { s.append(h("p", { class: "note" }, "Loading…")); rootEl.replaceChildren(s); return; }
+    if (solo) {
+      const t = tabNow();
+      rootEl.replaceChildren(t ? h("article", { class: "sheet dash ws cv" }, h("h2", {}, t.name), tabView(t)) : h("article", { class: "sheet dash ws cv" }, h("h2", {}, "Canvass"), h("p", { class: "lede" }, "This tab was deleted. It can be restored from ", h("a", { href: "#canvass", class: "dark-link" }, "Canvass"), ", under + New tab.")));
+      if (t) document.title = `${t.name} | Blue Sky Investment Group`;
+      startTick();
+      return;
+    }
     if (current !== "new" && !tabNow()) current = store.tabs[0] ? store.tabs[0].id : "new";
     const strip = h("div", { class: "cv-strip", role: "group", "aria-label": "Canvass tabs" },
       store.tabs.map((t) => h("button", { type: "button", "aria-pressed": String(current === t.id), class: job && job.id === t.id ? "busy" : null, onclick: () => { flash = null; setCurrent(t.id); paint(); } }, t.name)),
       h("button", { type: "button", class: `new${job && job.kind === "create" ? " busy" : ""}`, "aria-pressed": String(current === "new"), onclick: () => { flash = null; setCurrent("new"); paint(); } }, "+ New tab"));
     s.append(strip, current === "new" ? newView() : tabView(tabNow()));
     rootEl.replaceChildren(s);
+    startTick();
+  }
+  function startTick() {
     if (job && !tick) tick = setInterval(() => { if (!job) { clearInterval(tick); tick = null; return; } const b = rootEl && rootEl.querySelector(".cv-busy"); if (b) b.textContent = b.textContent.replace(/\([^)]*so far\)/, `(${elapsed()} so far)`); }, 1000);
   }
 
-  async function render(slug, root) {
-    rootEl = root;
+  async function render(slug, root, only) {
+    rootEl = root; solo = only || null; flash = null;
     paint();
     try { await load(); loadErr = null; }
     catch (e) { if (e.message === "signed out") return; loadErr = "Canvass couldn't be loaded. Refresh the page to try again."; }
     paint();
   }
-  window.addEventListener("bs:data-changed", () => { if (rootEl && rootEl.isConnected && current !== "new" && !job) paint(); });
+  window.addEventListener("bs:data-changed", () => { if (onScreen() && (solo || current !== "new") && !job) paint(); });
 
-  window.BSCanvass = { tabs: [{ slug: "canvass", name: "Canvass" }], render, _test: { frameDoc, forAI, buildData } };
+  // For the tab bar and the AI Assistant: the tabs by name, a fresh read of them, and today's figures to build one from.
+  const list = () => (store ? store.tabs.map((t) => ({ slug: `canvass:${t.id}`, name: t.name })) : []);
+  const renderOne = (id, root) => render("canvass", root, id);
+  const snapshot = async () => forAI(await buildData());
+  window.BSCanvass = { tabs: [{ slug: "canvass", name: "Canvass" }], render, renderOne, list, reload: () => load(true), snapshot, _test: { frameDoc, forAI, buildData } };
 })();

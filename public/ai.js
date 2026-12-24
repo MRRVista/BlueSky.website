@@ -50,7 +50,7 @@
 .ai-card h4 { margin: 0 0 0.5rem; font-size: 0.95rem; }
 .ai-change { border-top: 1px solid #f0e2c0; padding: 0.55rem 0; }
 .ai-change:first-of-type { border-top: 0; }
-.ai-change label { display: flex; gap: 0.5rem; align-items: flex-start; font-weight: 500; cursor: pointer; }
+.ai-change label { display: flex; gap: 0.5rem; align-items: flex-start; font-weight: 500; color: #0c1c36; cursor: pointer; }
 .ai-change label input { margin-top: 0.25rem; }
 .ai-change dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.15rem 0.8rem; margin: 0.4rem 0 0 1.6rem; font-size: 0.8rem; color: #4a5b78; }
 .ai-change dt { color: #6a7a94; }
@@ -209,6 +209,9 @@
   const setConv = (id) => { convId = id; try { id ? sessionStorage.setItem("bs-ai-conv", id) : sessionStorage.removeItem("bs-ai-conv"); } catch {} };
   const currentTab = () => decodeURIComponent(location.hash.replace(/^#/, "")) || "ai";
 
+  // Where the user is, and which tabs, sections and labels the pages have, so layout requests can be matched to them.
+  const context = (tab) => ({ tab, site: window.BSLayout ? window.BSLayout.inventory() : null });
+
   function notifyChanged(list) {
     if (list && list.length) window.dispatchEvent(new CustomEvent("bs:data-changed", { detail: list }));
   }
@@ -220,7 +223,7 @@
       const lastTool = [...r.display].reverse().find((d) => d.role === "tool");
       working = lastTool ? `${lastTool.label}…` : "Thinking…";
       paint();
-      r = await api({ op: "continue", id: r.id, context: { tab: "AI Assistant" } });
+      r = await api({ op: "continue", id: r.id, context: context("AI Assistant") });
     }
     if (r) { conv = r; notifyChanged(r.changed); }
   }
@@ -244,7 +247,7 @@
     working = files.length ? "Reading the attachments…" : "Thinking…";
     await guarded(async () => {
       try {
-        const r = await api({ op: "send", id: convId || undefined, text, files, context: { tab: currentTab() } });
+        const r = await api({ op: "send", id: convId || undefined, text, files, context: context(currentTab()) });
         setConv(r.id);
         await runLoop(r);
       } catch (e) { if (!convId) attachments = sentAtt; throw e; }
@@ -252,14 +255,17 @@
   }
   async function decide(approve, decisions) {
     await guarded(async () => {
-      working = approve ? "Saving…" : "Okay…";
-      const r = await api({ op: "decide", id: convId, approve, decisions });
+      const building = approve !== false && conv && conv.pending && conv.pending.some((w) => w.needsData && (!decisions || decisions[w.id]));
+      working = building ? "Building the tab. This usually takes one to three minutes…" : approve === false ? "Okay…" : "Saving…";
+      paint();
+      const snapshot = building && window.BSCanvass ? await window.BSCanvass.snapshot() : undefined;
+      const r = await api({ op: "decide", id: convId, approve, decisions, snapshot, context: context("AI Assistant") });
       notifyChanged(r.changed);
       await runLoop({ ...r, status: r.status });
     });
   }
   async function retry() {
-    await guarded(async () => { const r = await api({ op: "continue", id: convId, context: { tab: "AI Assistant" } }); await runLoop(r); });
+    await guarded(async () => { const r = await api({ op: "continue", id: convId, context: context("AI Assistant") }); await runLoop(r); });
   }
 
   async function addFiles(list) {
@@ -315,6 +321,8 @@
     "How far could the market drop before a margin call?",
     "Which of our loans come due first?",
     "Summarize performance since inception against the benchmark",
+    "Build a new tab that compares every loan side by side",
+    "Group the building tabs under one menu in the top bar",
   ];
 
   function approvalCard(pending) {
@@ -326,7 +334,7 @@
         boxes[w.id] = cb;
         return h("div", { class: "ai-change" },
           h("label", {}, pending.length > 1 ? cb : null, h("span", {}, h("span", { class: "muted small" }, `${w.label}: `), w.summary)),
-          w.details && w.details.length ? h("details", {}, h("summary", { class: "note" }, "Details"), h("dl", {}, w.details.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))) : null);
+          w.details && w.details.length ? h("details", { open: w.name === "change_layout" }, h("summary", { class: "note" }, "Details"), h("dl", {}, w.details.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))) : null);
       }));
     const yes = h("button", { type: "button", class: "btn-small" }, pending.length > 1 ? "Approve selected" : "Approve");
     const no = h("button", { type: "button", class: "btn-small ghost" }, "Decline");
@@ -337,7 +345,7 @@
   }
 
   function paint() {
-    if (!rootEl || !document.body.contains(rootEl)) return;
+    if (!rootEl || !document.body.contains(rootEl) || location.hash !== "#ai") return; // another tab is on screen
     const hadFocus = document.activeElement && document.activeElement.tagName === "TEXTAREA" && rootEl.contains(document.activeElement);
     const selEnd = hadFocus ? document.activeElement.selectionEnd : null;
     const s = h("article", { class: "sheet dash ws ai" });
@@ -361,7 +369,7 @@
     const log = h("div", { class: "ai-log", "aria-live": "polite" });
     const items = (conv && conv.display) || [];
     if (!items.length) {
-      log.append(h("p", { class: "lede", style: "margin:0" }, "Ask about the account, the properties or the loans, run what-if scenarios, or attach a statement, spreadsheet, document, deck or photo. It can make any change you can make in the app; you approve each one before it's saved."),
+      log.append(h("p", { class: "lede", style: "margin:0" }, "Ask about the account, the properties or the loans, run what-if scenarios, or attach a statement, spreadsheet, document, deck or photo. It can make any change you can make in the app, build new tabs, and change the site's layout: menus, headers, sections, wording and colors. You approve each change before it's saved."),
         h("div", { class: "ai-sugg" }, SUGGEST.map((q) => h("button", { type: "button", disabled: busy, onclick: () => send(q) }, q))));
     }
     for (const d of items) {
