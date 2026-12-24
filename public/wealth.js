@@ -139,7 +139,7 @@
     const wait = bank && bank.waiting.n ? bank.waiting : { rent: 0, costs: 0, n: 0 };
     const gross = src === "proforma" ? b.grossRent * (1 - (b.vacancyPct || 0) / 100) : T12.rent + wait.rent;
     const potential = src === "proforma" ? b.grossRent : T12.rent + wait.rent;
-    const opex = src === "proforma" ? (b.opexAnnual || 0) : T12.costs + wait.costs;
+    const opex = src === "proforma" ? (b.opexAnnual || 0) : T12.costs - (bank ? bank.ledgerCapital : 0) + wait.costs;
     const unconfirmed = src === "actual" && wait.n > 0;
     const noi = gross - opex;
     const cap = b.capRate > 0 ? b.capRate / 100 : null;
@@ -154,7 +154,7 @@
     const depAnnual = basis ? basis / life : 0;
     const depEnd = pis ? addMonths(pis, Math.round(life * 12)) : null;
     return { id, name: p.name, p, b, src, bank, unconfirmed, rentMonths, potential, gross, opex, noi, cap, value, valueBasis, life, depBasis: basis, depAnnual, depStart: pis, depEnd,
-      landAssumed: b.landPct == null && basis > 0, t12: T12 };
+      landAssumed: b.landPct == null && basis > 0, t12: { ...T12, rent: T12.rent + wait.rent, costs: T12.costs - (bank ? bank.ledgerCapital : 0) + wait.costs } };
   }
 
   /* ---------- debts ---------- */
