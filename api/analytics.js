@@ -21,6 +21,8 @@ export default async function handler(req, res) {
     const byId = Object.fromEntries(allAccounts(store).map((a) => [a.id, a]));
     portfolio._otherBuys = otherBuys(archive, acct ? acct.id : null, byId);
     portfolioAccountId = acct ? acct.id : null;
+    // A Plaid holding whose distributions were never read isn't one that pays nothing; the forecast treats them differently.
+    if (portfolio.positions && portfolio.positions.source === "plaid") portfolio.positions.holdings.forEach((h) => { if (!h.yield && !divs[h.symbol]) h.yieldUnknown = true; });
     accounts = accountIncome(allAccounts(store), archive, divs);
   } catch (e) { console.error("other buys", e.message); }
   return res.status(200).json({ ...computeAnalytics(portfolio), accountIncome: accounts, portfolioAccountId });
