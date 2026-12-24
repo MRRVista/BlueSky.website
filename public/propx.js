@@ -277,18 +277,72 @@
     return sec;
   }
 
+  /* ---------- the last 12 months from the bank ---------- */
+  // Ledger entries plus the waiting items the feed recognized. `waiting` is the recognized part nobody has confirmed;
+  // `open` is what isn't counted at all. Same 12-month window as the ledger totals.
+  function bank(p, catType) {
+    const to = today(), from = addMonths(to, -12), rows = [];
+    const out = { any: false, rows, waiting: { rent: 0, costs: 0, n: 0 }, open: { in: 0, out: 0, n: 0 }, leftOut: p.leftOut || null };
+    for (const e of p.entries || []) if (e.date > from && e.date <= to) rows.push({ date: e.date, category: e.category, amount: e.amount, income: catType(e.category) === "income" });
+    for (const r of p.review || []) {
+      if (!(r.date > from && r.date <= to)) continue;
+      const amt = Math.abs(r.amount), income = r.amount > 0;
+      if (r.recognized) { rows.push({ date: r.date, category: r.suggested.category, amount: amt, income }); out.waiting[income ? "rent" : "costs"] += amt; out.waiting.n++; }
+      else { out.open[income ? "in" : "out"] += amt; out.open.n++; }
+    }
+    out.any = rows.length > 0 || out.open.n > 0;
+    return out;
+  }
+  const openText = (k) => `Not counted yet: ${usd(k.open.in)} of deposits and ${usd(k.open.out)} of payments the site couldn't identify, over the last 12 months. Pick a category for each under To review, below, and the figures update.`;
+  function bankSection(p, pv, catType) {
+    const k = pv.bank, to = today().slice(0, 7), months = lastMonths(13);
+    const sec = section("Last 12 months, from the bank", `Rent and expenses by month${k.waiting.n ? `, including ${k.waiting.n} transactions the site recognized that nobody has confirmed yet` : ""}. Transfers between your own accounts and loan payments are left out.`);
+    const line = (label, f, cls) => ({ label, cls, v: months.map((m) => sum(k.rows.filter((r) => r.date.slice(0, 7) === m && f(r)), (r) => (r.income ? r.amount : -r.amount))), total: sum(k.rows.filter(f), (r) => (r.income ? r.amount : -r.amount)) });
+    const cats = (income) => [...new Set(k.rows.filter((r) => r.income === income).map((r) => r.category))].map((c) => line(c, (r) => r.income === income && r.category === c)).sort((a, b) => Math.abs(b.total) - Math.abs(a.total));
+    const lines = [...cats(true), line("Total income", (r) => r.income, "sum"), ...cats(false), line("Total expenses", (r) => !r.income, "sum"), line("Net operating income", () => true, "sum")];
+    if (k.rows.length) sec.append(table([{ label: "", get: (r) => r.label }].concat(months.map((m, i) => ({ label: ymLabel(m), num: 1, get: (r) => (r.v[i] ? usd(r.v[i]) : "—"), raw: (r) => r.v[i] })), [{ label: "12 months", num: 1, get: (r) => h("strong", {}, usd(r.total)), raw: (r) => r.total }]), lines.map((l) => ({ ...l, _class: l.cls }))),
+      h("p", { class: "note" }, `The first and last months (${ymLabel(months[0])} and ${ymLabel(to)}) are partial.`));
+    if (pv.src === "proforma") { const n = lines[lines.length - 1].total; sec.append(h("p", { class: "note" }, `The figures at the top use the pro forma: ${usd(pv.noi)} a year of net operating income, against ${usd(n)} counted here. Costs the lender pays from escrow, such as property tax, don't show in the bank account.`)); }
+    if (k.open.n) sec.append(h("p", { class: "note" }, openText(k)));
+    const L = k.leftOut;
+    if (L && (L.transferIn || L.transferOut || L.loan)) sec.append(h("p", { class: "note" }, `Left out: ${usd(L.transferIn)} transferred in, ${usd(L.transferOut)} transferred out, ${usd(L.loan)} of loan and card payments.`));
+    return sec;
+  }
+
+  // Everything waiting, one line per payee.
+  function payeeTable(p, run, PD) {
+    const g = {}, from = addMonths(today(), -12);
+    for (const r of p.review || []) {
+      const k = `${r.amount > 0 ? "in" : "out"}|${r.key}`, x = (g[k] = g[k] || { key: r.key, dir: r.amount > 0 ? "in" : "out", name: r.name, unnamed: r.unnamed, n: 0, t12: 0, total: 0, months: new Set(), cat: r.suggested.category, why: r.suggested.reason, counted: 0 });
+      x.n++; x.total += r.amount; x.months.add(r.date.slice(0, 7)); if (r.recognized) x.counted++;
+      if (r.date > from) x.t12 += r.amount;
+    }
+    const rows = Object.values(g).sort((a, b) => Math.abs(b.t12) - Math.abs(a.t12) || Math.abs(b.total) - Math.abs(a.total));
+    const known = rows.filter((x) => x.counted === x.n);
+    const names = (dir) => PD.categories.filter((c) => (c.type === "income") === (dir === "in")).map((c) => c.name);
+    rows.forEach((x) => { x.sel = select(names(x.dir).concat([["", "Leave out (transfer, draw or loan)"]]), x.cat); });
+    const item = (x) => ({ key: x.key, dir: x.dir, action: x.sel.value ? "post" : "ignore", category: x.sel.value });
+    const box = h("div");
+    if (known.length) box.append(h("div", { class: "ws-row-btns" }, h("button", { type: "button", class: "btn-small", onclick: () => { const n = sum(known, (x) => x.n); if (confirm(`Confirm ${n} transactions from ${known.length} recognized payees with the categories shown? Payees the site couldn't identify stay here.`)) run({ op: "reviewPayees", items: known.map(item) }, "Confirmed. These payees post on their own from now on."); } }, `Confirm the ${known.length} recognized payees`)));
+    box.append(table([
+      { label: "Payee", get: (x) => h("span", {}, x.key === "checks" ? "Paper checks" : x.unnamed ? `${x.name} (no payer named)` : x.name, x.counted === x.n ? h("span", { class: "px-pill ok" }, "counted") : h("span", { class: "px-pill warn" }, x.counted ? "partly counted" : "not counted")) },
+      { label: "Last 12 months", num: 1, get: (x) => usd(x.t12), raw: (x) => x.t12 }, { label: "All on file", num: 1, get: (x) => usd(x.total), raw: (x) => x.total },
+      { label: "Transactions", num: 1, get: (x) => `${x.n} in ${x.months.size} mo.` },
+      { label: "Category", get: (x) => h("span", {}, x.sel, h("span", { class: "muted small" }, ` ${x.why || ""}`)) },
+      { label: "", get: (x) => h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "reviewPayees", items: [item(x)] }, x.unnamed ? "Saved." : "Saved. This payee posts on its own from now on.") }, "Save") },
+    ], rows));
+    return box;
+  }
+
   /* ---------- To review ---------- */
   function reviewSection(p, pid, run, PD) {
     const items = p.review || [];
-    const sec = section(`To review${items.length ? ` (${items.length})` : ""}`, "Plaid transactions from the tagged accounts that need a category. Tick \"Remember\" and that payee posts on its own from then on. Split a transaction across categories or properties when it covers more than one.");
+    const sec = section(`To review${items.length ? ` (${items.length})` : ""}`, "Plaid transactions from the tagged accounts that need a category. Set one per payee and that payee posts on its own from then on. Open the single transactions to split one across categories or properties.");
     if (!items.length) { sec.append(h("p", { class: "note" }, (p.accounts || []).length ? "Nothing waiting." : "Nothing waiting. Tag a bank account above to start the feed.")); return sec; }
     const cats = PD.categories.map((c) => c.name);
     const tenants = (p.tenants || []).filter((t) => t.status === "active" || t.status === "suggested");
     const acctName = (id) => { const a = window.BSBalance && window.BSBalance.data && window.BSBalance.data.plaid.find((x) => x.id === id); return a ? `${a.shortName || a.name} …${a.mask}` : ""; };
-    const remAll = h("input", { type: "checkbox" }); remAll.checked = true;
-    const bulk = h("button", { type: "button", class: "btn-small" }, `Post all ${items.length} as suggested`);
-    bulk.addEventListener("click", () => { if (confirm(`Post all ${items.length} with the suggested categories?`)) run({ op: "review", items: items.map((r) => ({ txId: r.txId, action: "post", category: r.suggested.category, tenantId: r.suggested.tenantId, remember: remAll.checked })) }, "Posted."); });
-    sec.append(h("div", { class: "ws-row-btns" }, bulk, h("label", { class: "px-check" }, remAll, "Remember these payees")));
+    sec.append(payeeTable(p, run, PD));
     const shown = items.slice(0, 150);
     const t = table([
       { label: "Date", get: (r) => fmtDate(r.date) },
@@ -323,8 +377,8 @@
           } }, "Post split")))));
       tr.after(row);
     }
-    sec.append(t);
-    if (items.length > shown.length) sec.append(h("p", { class: "note" }, `Showing the newest ${shown.length}; post or ignore these to see the rest.`));
+    sec.append(h("details", { class: "ws-add" }, h("summary", {}, `Single transactions (${items.length})`), t,
+      items.length > shown.length ? h("p", { class: "note" }, `Showing the newest ${shown.length}; post or ignore these to see the rest.`) : null));
     return sec;
   }
 
@@ -737,5 +791,5 @@
     return box;
   }
 
-  window.BSPropX = { sections, alerts, leaseUploader, criticalDates, missedRent, leaseRentOn };
+  window.BSPropX = { bank, bankSection, openText, sections, alerts, leaseUploader, criticalDates, missedRent, leaseRentOn };
 })();

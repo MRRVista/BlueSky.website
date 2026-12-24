@@ -134,9 +134,13 @@
     const rentMonths = new Set(p.entries.filter((e) => e.date > from && e.date <= t && B.catType(e.category) === "income").map((e) => e.date.slice(0, 7))).size;
     const hasPF = b.grossRent > 0;
     const src = b.noiSource === "actual" ? "actual" : b.noiSource === "proforma" ? (hasPF ? "proforma" : "actual") : (rentMonths >= 10 || !hasPF ? "actual" : "proforma");
-    const gross = src === "proforma" ? b.grossRent * (1 - (b.vacancyPct || 0) / 100) : T12.rent;
-    const potential = src === "proforma" ? b.grossRent : T12.rent;
-    const opex = src === "proforma" ? (b.opexAnnual || 0) : T12.costs;
+    // Bank transactions the feed recognized but nobody has confirmed yet count here, labeled as such.
+    const bank = window.BSPropX && window.BSPropX.bank ? window.BSPropX.bank(p, B.catType) : null;
+    const wait = bank && bank.waiting.n ? bank.waiting : { rent: 0, costs: 0, n: 0 };
+    const gross = src === "proforma" ? b.grossRent * (1 - (b.vacancyPct || 0) / 100) : T12.rent + wait.rent;
+    const potential = src === "proforma" ? b.grossRent : T12.rent + wait.rent;
+    const opex = src === "proforma" ? (b.opexAnnual || 0) : T12.costs + wait.costs;
+    const unconfirmed = src === "actual" && wait.n > 0;
     const noi = gross - opex;
     const cap = b.capRate > 0 ? b.capRate / 100 : null;
     let value = null, valueBasis = "";
@@ -149,7 +153,7 @@
     const pis = b.placedInService || b.purchaseDate || null;
     const depAnnual = basis ? basis / life : 0;
     const depEnd = pis ? addMonths(pis, Math.round(life * 12)) : null;
-    return { id, name: p.name, p, b, src, rentMonths, potential, gross, opex, noi, cap, value, valueBasis, life, depBasis: basis, depAnnual, depStart: pis, depEnd,
+    return { id, name: p.name, p, b, src, bank, unconfirmed, rentMonths, potential, gross, opex, noi, cap, value, valueBasis, life, depBasis: basis, depAnnual, depStart: pis, depEnd,
       landAssumed: b.landPct == null && basis > 0, t12: T12 };
   }
 
@@ -511,6 +515,7 @@
     const ds = c.interest + c.principal; // next 12 months' debt service
     const b = pv.b;
     wrap.append(section(`${pv.name}: value and returns`, pv.src === "proforma" ? `Net operating income from the pro forma (${usd(b.grossRent)} rent, ${b.vacancyPct || 0}% vacancy, ${usd(b.opexAnnual || 0)} expenses). Switches to actual once a year of rent is in the ledger.`
+      : pv.unconfirmed ? `Estimated from ${pv.name}'s bank transactions, ${fmtDate(addMonths(today(), -12))} – ${fmtDate(today())}, before anyone has confirmed the categories.`
       : `Net operating income from the ledger, ${fmtDate(addMonths(today(), -12))} – ${fmtDate(today())} (${pv.rentMonths} month${pv.rentMonths === 1 ? "" : "s"} of rent on file).`));
     if (!(pv.noi > 0) && !pv.value) {
       wrap.append(h("p", { class: "note" }, `Add rent and expenses (or pro forma figures) and a market cap rate on the Properties tab to value ${pv.name}.`));
@@ -519,14 +524,14 @@
     const V = pv.value, eq = V != null ? V - debt : null;
     wrap.append(kpis([
       { label: "Value", value: usd(V), sub: pv.valueBasis, lead: true },
-      { label: "Net operating income", value: usd(pv.noi), sub: "a year, before debt" },
+      { label: "Net operating income", value: usd(pv.noi), sub: pv.unconfirmed ? "estimate from the bank, before debt" : "a year, before debt" },
       { label: "Cap rate", value: pct(V ? pv.noi / V : null, 2), sub: pv.cap ? `market rate ${b.capRate}%` : "on the value shown" },
       { label: "Equity", value: usd(eq), sub: debt ? `${usd(debt)} debt, ${pct(V ? debt / V : null)} loan to value` : "no debt" },
       { label: "Debt coverage (DSCR)", value: ds ? mult(pv.noi / ds) : "—", sub: ds ? `${usd(ds)} debt service, next 12 months` : "no debt service" },
     ]));
     const cf = pv.noi - ds;
     const metrics = [
-      ["Gross rent (potential)", usd(pv.potential), pv.src === "proforma" ? "pro forma" : "actual, last 12 months"],
+      ["Gross rent (potential)", usd(pv.potential), pv.src === "proforma" ? "pro forma" : pv.unconfirmed ? "bank deposits, last 12 months, not confirmed" : "actual, last 12 months"],
       ["Effective gross income", usd(pv.gross), pv.src === "proforma" ? `after ${b.vacancyPct || 0}% vacancy` : "collected"],
       ["Operating expenses", usd(pv.opex), pv.gross ? `${pct(pv.opex / pv.gross)} of income` : ""],
       ["Net operating income", usd(pv.noi), ""],
@@ -695,7 +700,7 @@
 
     s.append(section("What's in the forecast"), h("ul", { class: "jason" },
       h("li", {}, `Portfolio: ${usd(M.inc0)} a year of distributions from ${M.incBasis || "no portfolio data"}, growing ${asm.incomeGrowth}% a year. Holdings aren't traded; distributions are taken as cash${asm.marginMode === "paydown" ? " and any surplus repays margin" : ""}.`),
-      ...M.props.filter((p) => !(M.deals && M.deals.schedule[p.id])).map((p) => h("li", {}, p.gross || p.opex ? `${p.name}: ${usd(p.gross)} rent and ${usd(p.opex)} expenses a year (${p.src === "proforma" ? "pro forma" : "actual, last 12 months"}), stepping up ${asm.rentGrowth}% and ${asm.expenseGrowth}% each year.` : `${p.name}: no rent or expenses yet. Add them, or pro forma figures, on the Properties tab.`)),
+      ...M.props.filter((p) => !(M.deals && M.deals.schedule[p.id])).map((p) => h("li", {}, p.gross || p.opex ? `${p.name}: ${usd(p.gross)} rent and ${usd(p.opex)} expenses a year (${p.src === "proforma" ? "pro forma" : p.unconfirmed ? "estimated from bank transactions, not confirmed" : "actual, last 12 months"}), stepping up ${asm.rentGrowth}% and ${asm.expenseGrowth}% each year.` : `${p.name}: no rent or expenses yet. Add them, or pro forma figures, on the Properties tab.`)),
       ...(M.deals ? M.deals.notes.map((t) => h("li", {}, t)).concat(M.deals.deals.filter((d) => d.status !== "closed").map((d) => h("li", {}, `Planned: ${d.name}, from ${fmtDate(d.closeDate)}. Its loan proceeds, price and fix-up money are in the cash and net worth figures, not in after-tax cash flow.`))) : []),
       h("li", {}, `Loans: ${M.debts.length} open. Amortizing loans follow their schedules${asm.refiBalloons ? "; balloons are assumed refinanced on the same terms" : "; balloons are paid in full when due"}. Floating rates ${asm.fedShift ? `move ${asm.fedShift > 0 ? "+" : ""}${asm.fedShift}% from` : "stay at"} today's Fed Funds level.`),
       h("li", {}, `Taxes: Income tab rates (${pct(M.R.ordinary)} ordinary all-in). Taxes are ${asm.taxTiming === "quarterly" ? "paid as quarterly estimates in April, June, September and January" : "set aside evenly each month"}. These are estimates of the tax on these sources only, not a full return.`)));
