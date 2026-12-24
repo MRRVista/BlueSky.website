@@ -91,14 +91,12 @@
       else a.removeAttribute("aria-current");
     });
     let active = tabsEl.querySelector('[aria-current="page"]');
-    const otherBtn = tabsEl.querySelector(".tab-more");
-    if (otherBtn) {
-      const inOther = otherItems.some((o) => o.slug === slug);
-      otherBtn.classList.toggle("on", inOther);
-      const item = otherItems.find((o) => o.slug === slug);
-      otherBtn.querySelector(".tab-more-sel").textContent = item ? `: ${item.name}` : "";
-      if (inOther) active = otherBtn;
-    }
+    tabsEl.querySelectorAll(".tab-more").forEach((btn) => {
+      const item = menuItems.get(btn).find((o) => o.slug === slug);
+      btn.classList.toggle("on", !!item);
+      btn.querySelector(".tab-more-sel").textContent = item ? `: ${item.name}` : "";
+      if (item) active = btn;
+    });
     if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
     closeMenu();
   }
@@ -127,20 +125,19 @@
   ];
   // Main tab bar order; anything else not in Other follows.
   const MAIN = ["overview", "chestnut", "main", "chicago", "@dash", "cashflow", "deals", "taxplan", "ai", "canvass", "admin"];
-  let otherItems = [];
+  const menuItems = new Map(); // dropdown button → its items ("Other", and any menu added with the AI Assistant)
   let menu = null, menuY = 0;
   function closeMenu() {
     if (!menu) return;
     menu.remove(); menu = null;
-    const b = tabsEl.querySelector(".tab-more");
-    if (b) b.setAttribute("aria-expanded", "false");
+    tabsEl.querySelectorAll(".tab-more").forEach((b) => b.setAttribute("aria-expanded", "false"));
   }
   function openMenu(btn) {
     closeMenu();
-    menu = el("ul", { class: "tab-menu", role: "menu", id: "other-menu" });
+    menu = el("ul", { class: "tab-menu", role: "menu", id: "tab-menu" });
     const current = decodeURIComponent(location.hash.replace(/^#/, ""));
     let lastGroup = null;
-    otherItems.forEach((o) => {
+    menuItems.get(btn).forEach((o) => {
       if (o.group && o.group !== lastGroup) { menu.append(el("li", { role: "presentation", class: "tab-menu-head" }, o.group)); lastGroup = o.group; }
       const li = el("li", { role: "none" });
       const a = el("a", { href: `#${o.slug}`, role: "menuitem", "data-slug": o.slug }, o.name);
@@ -179,14 +176,26 @@
   const buildingTabs = () => (window.BSBuildings ? window.BSBuildings.tabs.map((t) => ({ slug: t.slug, name: t.name, render: (r) => window.BSBuildings.render(t.slug, r) })) : []);
   const workTabs = () => wealthTabs().concat(buildingTabs()).concat(dealTabs()).concat(splitTabs()).concat(aiTabs()).concat(canvassTabs()).concat(propTabs()).concat(window.BSWork ? window.BSWork.tabs.map((t) => ({ ...t, render: (r) => window.BSWork.render(t.slug, r) })) : []).concat(inputTabs()).concat(txnTabs());
 
+  // Tells the layout settings which page is being drawn; returns the tab's name as shown in the bar.
+  const opened = (slug, name) => { if (!window.BSLayout) return name; window.BSLayout.opened(slug, name); return window.BSLayout.nameOf(slug, name); };
+
   function show(slug) {
     if (!slug && window.BSWealth) slug = "overview"; // the Overview is the landing page
+    // A Canvass tab opened by itself, from its own place in the tab bar.
+    if (/^canvass:/.test(slug) && window.BSCanvass) {
+      setActive(tabsEl.querySelector(`[data-slug="${CSS.escape(slug)}"]`) || [...menuItems.values()].flat().some((o) => o.slug === slug) ? slug : "canvass");
+      opened(slug, "");
+      window.BSCanvass.renderOne(slug.slice(8), reportEl);
+      document.title = "Canvass | Blue Sky Investment Group";
+      return;
+    }
     const workTab = workTabs().find((t) => t.slug === slug);
     if (workTab) {
       setActive(workTab.slug);
+      const shown = opened(workTab.slug, workTab.name);
       try { workTab.render(reportEl); }
       catch (e) { console.error(e); reportEl.replaceChildren(el("p", { class: "report-state" }, "This view couldn't be drawn. Refresh the page to try again.")); }
-      document.title = `${workTab.name} | Blue Sky Investment Group`;
+      document.title = `${shown} | Blue Sky Investment Group`;
       return;
     }
     const replaced = workTabs().find((t) => t.replaces === slug);
@@ -197,20 +206,23 @@
     if (dashTab || (!slug && analytics && window.BSDash)) {
       const t = dashTab || window.BSDash.tabs[0];
       setActive(t.slug);
+      const shown = opened(t.slug, t.name);
       try { window.BSDash.render(t.slug, reportEl, analytics); }
       catch (e) { console.error(e); reportEl.replaceChildren(el("p", { class: "report-state" }, "This view couldn't be drawn. Refresh the page to try again.")); }
-      document.title = `${t.name} | Blue Sky Investment Group`;
+      document.title = `${shown} | Blue Sky Investment Group`;
       return;
     }
     if (!data) return;
     const sheet = data.sheets.find((s) => s.slug === slug) || data.sheets[0];
     setActive(sheet.slug);
+    const shown = opened(sheet.slug, sheet.name);
     reportEl.replaceChildren(renderSheet(sheet));
     const meta = el("p", { class: "sheet-meta" }, `From ${data.source}`);
     reportEl.firstChild.append(meta);
-    document.title = `${sheet.name} | Blue Sky Investment Group`;
+    document.title = `${shown} | Blue Sky Investment Group`;
   }
 
+  let buildBar = null;
   function route() {
     show(decodeURIComponent(location.hash.replace(/^#/, "")));
   }
@@ -227,7 +239,8 @@
     document.head.append(sc);
   }));
   const loadWork = Promise.all([loadScript("/props.js", window.BSProps), loadScript("/propx.js", window.BSPropX), loadScript("/workspace.js", window.BSWork), loadScript("/ai.js", window.BSAI), loadScript("/bsheet.js", window.BSBalance),
-    loadScript("/attention.js", window.BSAttention), loadScript("/wealth.js", window.BSWealth), loadScript("/split.js", window.BSSplit), loadScript("/inputs.js", window.BSInputs), loadScript("/txns.js", window.BSTxns), loadScript("/canvass.js", window.BSCanvass), loadScript("/deals.js", window.BSDeals), loadScript("/buildings.js", window.BSBuildings), loadScript("/include.js", window.BSInclude), loadScript("/income.js", window.BSIncome)]);
+    loadScript("/attention.js", window.BSAttention), loadScript("/wealth.js", window.BSWealth), loadScript("/split.js", window.BSSplit), loadScript("/inputs.js", window.BSInputs), loadScript("/txns.js", window.BSTxns), loadScript("/canvass.js", window.BSCanvass), loadScript("/deals.js", window.BSDeals), loadScript("/buildings.js", window.BSBuildings), loadScript("/include.js", window.BSInclude), loadScript("/income.js", window.BSIncome),
+    loadScript("/layout.js", window.BSLayout).then(() => window.BSLayout && window.BSLayout.load())]);
 
   // The AI Assistant saved something: reload the data behind the affected tabs.
   window.addEventListener("bs:data-changed", (e) => {
@@ -235,48 +248,64 @@
     if (what.includes("portfolio")) getJson("/api/analytics").then((a) => { if (a) { analytics = a; window.BSAnalytics = a; } }).catch(() => {});
     if (what.includes("properties") && window.BSProps) window.BSProps.load(true).catch(() => {});
     if (what.includes("inputs") && window.BSInputs) window.BSInputs.load(true).catch(() => {});
+    if (what.includes("layout") || what.includes("canvass")) Promise.all([window.BSLayout && window.BSLayout.load(), window.BSCanvass && window.BSCanvass.reload().catch(() => {})]).then(() => { if (buildBar) { buildBar(); route(); } }).catch(() => {});
     if ((what.includes("balance") || what.includes("plaid")) && window.BSBalance) window.BSBalance.load(true).catch(() => {});
   });
 
   Promise.all([getJson("/api/analytics").catch(() => null), getJson("/api/report").catch(() => null), loadWork])
-    .then(([a, r]) => {
+    .then(async ([a, r]) => {
       analytics = a;
       window.BSAnalytics = a;
       data = r;
       if (!analytics && !data && !workTabs().length) throw new Error("load failed");
-      const ul = el("ul");
-      const hidden = new Set(workTabs().map((t) => t.replaces).filter(Boolean));
-      const addTab = (slug, name) => { const li = el("li"); li.append(el("a", { href: `#${slug}`, "data-slug": slug }, name)); ul.append(li); };
-      const sheets = data ? data.sheets.filter((s) => !hidden.has(s.slug)) : [];
-      const works = workTabs();
-      otherItems = [];
-      const inOther = new Set();
-      OTHER.forEach((o) => {
-        if (o.work) { const t = works.find((x) => x.slug === o.work); if (t) { otherItems.push({ slug: t.slug, name: t.name, group: o.group }); inOther.add(t.slug); } return; }
-        const sh = sheets.find((x) => o.match(x.name));
-        if (sh) { otherItems.push({ slug: sh.slug, name: o.label || sh.name, group: o.group }); inOther.add(sh.slug); }
-      });
-      const W = (slug) => works.find((t) => t.slug === slug);
-      const placed = new Set();
-      MAIN.forEach((slug) => {
-        if (slug === "@dash") { if (analytics && window.BSDash) window.BSDash.tabs.forEach((t) => addTab(t.slug, t.name)); return; }
-        const t = W(slug); if (t && !inOther.has(slug)) { addTab(t.slug, t.name); placed.add(slug); }
-      });
-      works.filter((t) => !inOther.has(t.slug) && !placed.has(t.slug)).forEach((t) => addTab(t.slug, t.name));
-      if (otherItems.length) {
-        const li = el("li", { class: "tab-more-li" });
-        const btn = el("button", { type: "button", class: "tab-more", "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": "other-menu" });
-        btn.append(document.createTextNode("Other"), el("span", { class: "tab-more-sel" }), el("span", { class: "tab-caret", "aria-hidden": "true" }, "▾"));
-        btn.addEventListener("click", () => (menu ? closeMenu() : openMenu(btn)));
-        btn.addEventListener("keydown", (e) => { if (e.key === "ArrowDown") { e.preventDefault(); openMenu(btn); } });
-        li.append(btn); ul.append(li);
-      }
-      const restSheets = sheets.filter((s) => !inOther.has(s.slug));
-      if (restSheets.length) {
-        ul.append(el("li", { class: "tab-sep", "aria-hidden": "true" }));
-        restSheets.forEach((s) => addTab(s.slug, s.name));
-      }
-      tabsEl.replaceChildren(ul);
+      buildBar = () => {
+        const hidden = new Set(workTabs().map((t) => t.replaces).filter(Boolean));
+        const sheets = data ? data.sheets.filter((s) => !hidden.has(s.slug)) : [];
+        const works = workTabs();
+        // The site's own arrangement: the main bar, the Other menu, then any workbook tabs that aren't in it.
+        let top = [], other = [];
+        const inOther = new Set();
+        OTHER.forEach((o) => {
+          if (o.work) { const t = works.find((x) => x.slug === o.work); if (t) { other.push({ slug: t.slug, name: t.name, group: o.group }); inOther.add(t.slug); } return; }
+          const sh = sheets.find((x) => o.match(x.name));
+          if (sh) { other.push({ slug: sh.slug, name: o.label || sh.name, group: o.group }); inOther.add(sh.slug); }
+        });
+        const placed = new Set();
+        MAIN.forEach((slug) => {
+          if (slug === "@dash") { if (analytics && window.BSDash) window.BSDash.tabs.forEach((t) => top.push({ slug: t.slug, name: t.name })); return; }
+          const t = works.find((x) => x.slug === slug); if (t && !inOther.has(slug)) { top.push({ slug: t.slug, name: t.name }); placed.add(slug); }
+        });
+        works.filter((t) => !inOther.has(t.slug) && !placed.has(t.slug)).forEach((t) => top.push({ slug: t.slug, name: t.name }));
+        const restSheets = sheets.filter((s) => !inOther.has(s.slug));
+        if (restSheets.length) top.push({ sep: true }, ...restSheets.map((s) => ({ slug: s.slug, name: s.name })));
+        // Then the layout settings saved with the AI Assistant.
+        if (window.BSLayout) ({ top, other } = window.BSLayout.arrange(top, other, window.BSCanvass ? window.BSCanvass.list() : []));
+
+        closeMenu(); menuItems.clear();
+        const ul = el("ul");
+        const addTab = (slug, name) => { const li = el("li"); li.append(el("a", { href: `#${slug}`, "data-slug": slug }, name)); ul.append(li); };
+        const addMenu = (name, items) => {
+          const li = el("li", { class: "tab-more-li" });
+          const btn = el("button", { type: "button", class: "tab-more", "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": "tab-menu" });
+          btn.append(document.createTextNode(name), el("span", { class: "tab-more-sel" }), el("span", { class: "tab-caret", "aria-hidden": "true" }, "▾"));
+          btn.addEventListener("click", () => (btn.getAttribute("aria-expanded") === "true" ? closeMenu() : openMenu(btn)));
+          btn.addEventListener("keydown", (e) => { if (e.key === "ArrowDown") { e.preventDefault(); openMenu(btn); } });
+          menuItems.set(btn, items);
+          li.append(btn); ul.append(li);
+        };
+        let otherDone = !other.length;
+        const addOther = () => { if (!otherDone) { otherDone = true; addMenu("Other", other); } };
+        top.forEach((t) => {
+          if (t.sep) { addOther(); ul.append(el("li", { class: "tab-sep", "aria-hidden": "true" })); }
+          else if (t.menu) addMenu(t.name, t.items);
+          else addTab(t.slug, t.name);
+        });
+        addOther();
+        tabsEl.replaceChildren(ul);
+      };
+      // Names of the Canvass tabs: the bar waits for them only when one of them sits in it.
+      if (window.BSLayout && window.BSCanvass) { const names = window.BSCanvass.reload().catch(() => {}); if (window.BSLayout.pinned().length) await names; }
+      buildBar();
       window.addEventListener("hashchange", () => { route(); window.scrollTo({ top: 0 }); });
       route();
       // Schwab's tax lots are read in the background when a new reading is due; nothing waits for it.

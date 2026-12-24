@@ -75,7 +75,7 @@
     for (const db of M.debts || []) if (db.maturity && db.maturity >= d && db.maturity <= addDays(d, 365)) out.push({ level: "warn", date: db.maturity, text: `${db.name} matures ${fmtDate(db.maturity)}${db.balloon ? ` (balloon about $${Math.round(db.balloon).toLocaleString()})` : ""}.` });
     return out;
   }
-  function scrollToSheet() { const el = [...document.querySelectorAll(".dash-sec h3")].find((x) => x.textContent === "Balance sheet"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }
+  function scrollToSheet() { const el = [...document.querySelectorAll(".dash-sec h3")].find((x) => (x.dataset.bslOwn || x.textContent) === "Balance sheet"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }
 
   function box(M, ctx) {
     const all = items(M, ctx);

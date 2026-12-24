@@ -21,7 +21,7 @@
   function relabel(t, owned) {
     if (!t.owned) return;
     t.name = owned ? t.owned : `${t.owned} (planned)`;
-    const a = document.querySelector(`#tabs a[data-slug="${t.slug}"]`); if (a) a.textContent = t.name;
+    const a = document.querySelector(`#tabs a[data-slug="${t.slug}"]`); if (a) a.textContent = window.BSLayout ? window.BSLayout.nameOf(t.slug, t.name) : t.name;
   }
 
   let seq = 0;

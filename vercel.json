@@ -89,6 +89,10 @@
     {
       "source": "/api/canvass",
       "destination": "/api/work?r=canvass"
+    },
+    {
+      "source": "/api/layout",
+      "destination": "/api/work?r=layout"
     }
   ],
   "headers": [
