@@ -673,14 +673,31 @@
     out.unrealized = gain - fee - out.dist - out.realized;
     return out;
   }
-  function accountsSummary(A, w, P) {
+  // Which accounts show, picked with the chips. Only the Trust account does until someone turns another on; the choice lasts for the browser session.
+  let shownAccts = (() => { try { const v = JSON.parse(sessionStorage.getItem("bs-accts") || "null"); return Array.isArray(v) ? v : ["trust"]; } catch { return ["trust"]; } })();
+  function accountChips(rows, rerender) {
+    return h("div", { class: "periodbar", role: "group", "aria-label": "Accounts shown" }, h("span", { class: "pb-label" }, "Show"), rows.map((r) => {
+      const on = shownAccts.includes(r.id);
+      return h("button", { type: "button", class: "pb" + (on ? " on" : ""), "aria-pressed": on ? "true" : "false", title: `${on ? "Hide" : "Show"} ${r.name}`, onclick: () => {
+        shownAccts = on ? shownAccts.filter((x) => x !== r.id) : shownAccts.concat(r.id);
+        try { sessionStorage.setItem("bs-accts", JSON.stringify(shownAccts)); } catch {}
+        rerender();
+      } }, r.name);
+    }));
+  }
+  function accountsSummary(A, w, P, rerender) {
     const S = A.schwabAccounts || { accounts: [] }, pos = A.positions, latest = A.performance.end;
-    const rows = [{ name: "Trust account …965", lo: P.start, end: P.endValue, ret: P.twr, est: P.estimated, gain: P.totalGain, dist: P.income, full: true, realized: P.realized, unrealized: P.unrealized, fee: P.interest,
+    const all = [{ id: "trust", name: "Trust account …965", lo: P.start, end: P.endValue, ret: P.twr, est: P.estimated, gain: P.totalGain, dist: P.income, full: true, realized: P.realized, unrealized: P.unrealized, fee: P.interest,
       open: pos ? sum(pos.holdings, (x) => x.gain) : null }];
     S.accounts.forEach((acc) => {
       const v = otherAccount(S, acc, w, latest);
-      rows.push({ ...v, acc, name: acc.name.includes(acc.mask) ? acc.name : `${acc.name} …${acc.mask}`, end: v.end ?? (w.end >= latest && acc.open ? acc.open.value : null), open: acc.open ? acc.open.gain : null });
+      all.push({ ...v, id: acc.mask, acc, name: acc.name.includes(acc.mask) ? acc.name : `${acc.name} …${acc.mask}`, end: v.end ?? (w.end >= latest && acc.open ? acc.open.value : null), open: acc.open ? acc.open.gain : null });
     });
+    const rows = all.filter((r) => shownAccts.includes(r.id));
+    const reading = S.unlisted ? `${S.unlisted} more Schwab account${S.unlisted > 1 ? "s" : ""} will show for this sign-in once added to the balance sheet on the Overview.`
+      : S.accounts.length ? null : S.error ? "The IRA and the Roths couldn't be read from Advyzon just now. The site tries again on its own." : "The IRA and the Roths appear here after the first reading from Advyzon, usually within a minute of opening the site.";
+    const head = [section(`Accounts, ${P.label}`, "Pick the accounts to show. Each one runs over the period picked above, from the date shown. Returns are time-weighted and after fees."), accountChips(all, rerender)];
+    if (!rows.length) return head.concat(h("p", { class: "note" }, "No account is showing. Pick one above."), reading ? h("p", { class: "note" }, reading) : []);
     const money = (k) => (r) => usd(r[k]);
     const cols = [
       { label: "Account", get: (r) => h("strong", {}, r.name) },
@@ -694,23 +711,22 @@
       { label: "Margin interest & fees", num: 1, get: money("fee"), raw: (r) => r.fee, k: "fee" },
       { label: "Open gain now", num: 1, get: money("open"), raw: (r) => r.open, k: "open" },
     ];
-    const tb = table(cols, rows, { foot: {} }), foot = tb.querySelector("tfoot tr");
+    const tb = table(cols, rows, rows.length > 1 ? { foot: {} } : {}), foot = tb.querySelector("tfoot tr"); // one account needs no total
     let partial = false;
-    cols.forEach((c, i) => {
+    if (foot) cols.forEach((c, i) => {
       const has = c.k ? rows.filter((r) => r[c.k] != null) : [], some = has.length > 0 && has.length < rows.length;
       if (some) partial = true;
       const v = i === 0 ? "Total" : has.length ? usd(sum(has, (r) => r[c.k])) + (some ? " ‡" : "") : "";
       foot.children[i].textContent = v; foot.children[i].classList.toggle("neg", v.startsWith("−"));
     });
-    const out = [section(`All accounts, ${P.label}`, "Each account over the period picked above, from the date shown. Returns are time-weighted and after fees."), tb];
+    const out = head.concat(tb);
     const notes = [];
     if (partial) notes.push("‡ This total leaves out the accounts showing a dash in its column.");
-    if (S.unlisted) notes.push(`${S.unlisted} more Schwab account${S.unlisted > 1 ? "s" : ""} will show for this sign-in once added to the balance sheet on the Overview.`);
-    else if (!S.accounts.length) notes.push(S.error ? "The IRA and the Roths couldn't be read from Advyzon just now. The site tries again on its own." : "The IRA and the Roths appear here after the first reading from Advyzon, usually within a minute of opening the site.");
+    if (reading) notes.push(reading);
     const why = rows.filter((r) => r.why); if (why.length) notes.push(`${why.map((r) => `${r.name}: ${r.why}`).join("; ")}.`);
     const split = rows.filter((r) => r.split); if (split.length) notes.push(`${split.map((r) => r.name).join(", ")}: the gain can't be split because ${split[0].split}.`);
     if (rows.some((r) => r.dist != null && !r.full)) notes.push("† Only capital gain distributions are counted, because Advyzon's files don't list ordinary dividends. Those dividends are inside the change in unrealized until the account is connected through Plaid. The total gain is complete either way.");
-    if (S.readAt && S.accounts.some((a) => a.open)) notes.push(`IRA and Roth figures: Advyzon, through ${fmtDate(S.accounts.map((a) => (a.open ? a.open.asOf : "")).sort().pop())}.`);
+    const dated = rows.filter((r) => r.acc && r.acc.open); if (S.readAt && dated.length) notes.push(`IRA and Roth figures: Advyzon, through ${fmtDate(dated.map((r) => r.acc.open.asOf).sort().pop())}.`);
     notes.forEach((t) => out.push(h("p", { class: "note" }, t)));
     rows.filter((r) => r.run).forEach((r) => out.push(accountDetail(S, r)));
     return out;
@@ -749,7 +765,8 @@
     const long = P.days >= 365;
     const s = sheet("Schwab Accounts", `The public market portfolios: the Trust account …965, the IRA and the Roths, ${fmtDate(addDaysIso(P.start, 1))} through ${fmtDate(P.end)}. Total gain = distributions + realized + change in unrealized − margin interest and fees.`);
     s.append(periodBar(A, "perf", rerender));
-    s.append(...accountsSummary(A, w, P));
+    s.append(...accountsSummary(A, w, P, rerender));
+    if (!shownAccts.includes("trust")) { root.replaceChildren(s); return; } // everything below is the Trust account
     s.append(section("Account …965 in detail", "Returns are measured on net equity, after the margin loan, so they include the effect of leverage."));
     const inote = inceptionNote(A); if (inote) s.append(inote);
     s.append(kpis([
