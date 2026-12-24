@@ -411,7 +411,7 @@
 
   // Today's model and the next 12 months, for the Properties tab's metrics (same numbers as the Overview).
   async function snapshot(force) { const ctx = await loadAll(force); const M = buildModel(ctx, { ...A(), includeDeals: false }); return { M, Y1: statement(M, 0, 12), ctx }; }
-  window.BSWealthModel = { buildModel, statement, DEFAULTS, snapshot }; // also for testing
+  window.BSWealthModel = { buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
 
   /* ======================= OVERVIEW ======================= */
   const entName = (M, id) => (id === "portfolio" ? "Portfolio" : id === "other" ? "Other" : (M.props.concat(M.plannedProps || []).find((p) => p.id === id) || {}).name || id);

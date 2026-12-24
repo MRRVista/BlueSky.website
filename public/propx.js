@@ -163,7 +163,7 @@
     const uses = (window.BSBalance && window.BSBalance.data && window.BSBalance.data.uses) || [];
     const cats = PD.categories;
     const snapBox = h("div");
-    wrap.append(attentionStrip(p), metricsSection(p, pid, snapBox), profileSection(p, run, uses), accountsSection(p, run), tenantsSection(p, run), reviewSection(p, pid, run, PD),
+    wrap.append(attentionStrip(p) || "", metricsSection(p, pid, snapBox), profileSection(p, run, uses), accountsSection(p, run), tenantsSection(p, run), reviewSection(p, pid, run, PD),
       leasesSection(p, pid, run, uses), loansSection(p, pid), taxSection(p, run, pid));
     return wrap;
   }

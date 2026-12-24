@@ -218,7 +218,8 @@
 .dl-rows input[type="number"] { text-align: right; min-width: 5.5rem; }
 .dl-rows .wide { min-width: 13rem; }
 .dl-warn { color: #8a4b00; font-size: 0.875rem; margin: 0.5rem 0 0; }
-.dl-items { list-style: none; margin: 0.4rem 0 0; padding: 0; }
+.dl-facts td { vertical-align: top; } .dl-facts td:first-child { width: 15rem; }
+
 ` }));
 
   const KIND = { refi: "Refinance", purchase: "Purchase", project: "Project" };
@@ -241,7 +242,7 @@
 
   const drafts = {}; // unsaved edits by deal id ("new" for one being added)
   const merged = (d) => (drafts[d.id || "new"] ? { ...d, ...drafts[d.id || "new"] } : d);
-  let openMore = new Set(), root0 = null, ctx0 = null;
+  let openMore = new Set(), root0 = null, ctx0 = null, repaint = null; // repaint: draws whichever page is showing the deals
 
   function totalsFor(M, T) {
     const RE = ["home", "reresi", "reoffice", "remedical", "reretail", "remixed", "strental", "realestate2"];
@@ -277,7 +278,7 @@
   }
 
   async function render(slug, root) {
-    root0 = root;
+    root0 = root; repaint = paint;
     root.replaceChildren(h("article", { class: "sheet dash ws" }, h("h2", {}, "Planned Deals"), h("p", { class: "lede" }, "Loading…")));
     try {
       await load(true);
@@ -290,16 +291,13 @@
   let refreshTop = () => {};
   function toast(msg, kind = "ok") { const s = root0 && root0.querySelector(".sheet"); if (!s) return; const t = h("div", { class: `ws-toast ${kind}`, role: "status" }, msg); s.prepend(t); setTimeout(() => t.remove(), kind === "err" ? 9000 : 3000); }
   async function run(body, msg, after) {
-    try { data = await api({ ...body, version: data.version }); if (after) after(); if (window.BSWealth) window.BSWealth.invalidate(); paint(); if (msg) toast(msg); return true; }
+    try { data = await api({ ...body, version: data.version }); if (after) after(); if (window.BSWealth) window.BSWealth.invalidate(); await repaint(); if (msg) toast(msg); return true; }
     catch (e) { if (e.message !== "signed out") toast(e.message, "err"); return false; }
   }
 
-  function paint() {
-    const { M, T } = ctx0, y = window.scrollY, live = data.deals.filter((d) => d.status !== "closed"), closed = data.deals.filter((d) => d.status === "closed");
-    const s = h("article", { class: "sheet dash ws" }, h("h2", {}, "Planned Deals"), h("p", { class: "lede" }, "Deals that haven't closed yet. Change any number and everything on this page updates as you type; Save keeps it for both of you. Today's net worth isn't affected until a deal is marked closed."));
-    const top = h("div"); s.append(top);
-    refreshTop = () => {
-      const list = live.map(merged), box = h("div");
+  // Before-and-after table, and where the refinance cash goes.
+  function drawTop(top, live) {
+      const { M, T } = ctx0, list = live.map(merged), box = h("div");
       if (list.length) {
         const path = moneyPath(list, payoffFrom(T));
         const t = stageTable(list, M, T);
@@ -316,13 +314,20 @@
         }
       }
       top.replaceChildren(box);
-    };
+  }
+
+  function paint() {
+    const { M, T } = ctx0, y = window.scrollY, live = data.deals.filter((d) => d.status !== "closed"), closed = data.deals.filter((d) => d.status === "closed");
+    const s = h("article", { class: "sheet dash ws" }, h("h2", {}, "Planned Deals"), h("p", { class: "lede" }, "Deals that haven't closed yet. Change any number and everything on this page updates as you type; Save keeps it for both of you. Today's net worth isn't affected until a deal is marked closed."));
+    const top = h("div"); s.append(top);
+    refreshTop = () => drawTop(top, live);
     refreshTop();
     s.append(section(live.length ? "The deals" : "No planned deals yet", live.length ? null : "Add a refinance, a purchase or a project to see what it does before it happens."));
     ordered(live).forEach((d) => s.append(card(d)));
     const nd = drafts.new;
     if (nd) s.append(card({ kind: nd.kind, status: "planned", on: true }));
     else s.append(h("div", { class: "ws-row-btns" }, Object.entries(KIND).map(([k, l]) => h("button", { type: "button", class: "btn-small ghost", onclick: () => { drafts.new = { kind: k, on: true, openItems: [], payoffKeys: [], ...JSON.parse(JSON.stringify(BLANK[k])) }; openMore.add("new"); paint(); } }, `+ Add a ${l.toLowerCase()}`))));
+    s.append(importButton());
     if (closed.length) { s.append(section("Closed")); closed.forEach((d) => s.append(closedCard(d))); }
     if ((data.trash || []).length) s.append(h("details", { class: "ws-add" }, h("summary", {}, `Removed (${data.trash.length})`), h("ul", {}, data.trash.map((d) => h("li", {}, `${d.name} `, h("button", { type: "button", class: "link-button dark", onclick: () => run({ op: "restore", id: d.id }, "Restored.") }, "Restore"))))));
     if ((data.log || []).length) s.append(h("details", { class: "ws-add" }, h("summary", {}, "History"), h("ul", {}, data.log.slice(0, 60).map((l) => h("li", {}, `${fmtDate(l.at)} · ${String(l.by).split("@")[0]} · ${l.name}: ${l.change}`)))));
@@ -419,7 +424,7 @@
 
     const saveB = h("button", { type: "button", class: "btn-small" }, isNew ? "Add this deal" : "Save for both of you");
     saveB.addEventListener("click", async () => { saveB.disabled = true; await run({ op: "save", deal: { ...get(), id: saved.id } }, "Saved.", () => { delete drafts[id]; }); saveB.disabled = false; });
-    saveBar.append(h("span", {}, isNew ? "Not saved yet." : "Changed, not saved."), saveB, h("button", { type: "button", class: "link-button dark", onclick: () => { delete drafts[id]; paint(); } }, isNew ? "Cancel" : "Discard"), msg);
+    saveBar.append(h("span", {}, isNew ? "Not saved yet." : "Changed, not saved."), saveB, h("button", { type: "button", class: "link-button dark", onclick: () => { delete drafts[id]; repaint(); } }, isNew ? "Cancel" : "Discard"), msg);
     el.append(saveBar);
     if (!isNew) {
       const closeBox = h("div");
@@ -448,7 +453,7 @@
       what = "The building is added to the balance sheet and the Properties tab at its price, with today's rent and expenses as its starting figures. The fix-up plan keeps running in the forecast while Include is ticked.";
     } else { form.append(inp("cost", "Final cost $", d.cost)); what = "The project leaves the forecast. Add its loan and equipment on the Overview."; }
     const b = h("button", { type: "button", class: "btn-small" }, "Make it real");
-    b.addEventListener("click", async () => { b.disabled = true; const final = Object.fromEntries(Object.entries(v).map(([k, e]) => [k, e.value])); const ok = await run({ op: "close", id: d.id, final }, "Closed."); if (ok) { window.dispatchEvent(new CustomEvent("bs:data-changed", { detail: ["balance", "properties", "loans"] })); render("deals", root0); } b.disabled = false; });
+    b.addEventListener("click", async () => { b.disabled = true; const final = Object.fromEntries(Object.entries(v).map(([k, e]) => [k, e.value])); const ok = await run({ op: "close", id: d.id, final }, "Closed."); if (ok) { window.dispatchEvent(new CustomEvent("bs:data-changed", { detail: ["balance", "properties", "loans"] })); repaint === paint ? render("deals", root0) : repaint(); } b.disabled = false; });
     box.append(h("p", { class: "note" }, `Replace these with the figures on the closing statement. ${what}`), form, h("div", { class: "ws-row-btns" }, b));
     return box;
   }
@@ -460,6 +465,64 @@
     return el;
   }
 
+  // Facts with no field of their own, grouped; `save(list)` stores them.
+  function factsView(facts, save, title = "Facts on file") {
+    const box = section(title), out = h("div"), ed = h("div");
+    const groups = [...new Set((facts || []).map((f) => f.group || "Other"))];
+    groups.forEach((g) => out.append(h("h4", { class: "inc-head" }, g), h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "grid dgrid dl-facts" }, h("tbody", {}, facts.filter((f) => (f.group || "Other") === g).map((f) => h("tr", {}, h("td", { class: "b" }, f.label || ""), h("td", {}, f.value || ""), h("td", {}, h("span", { class: "muted small" }, f.notes || "")))))))));
+    if (!groups.length) out.append(h("p", { class: "note" }, "Nothing on file yet."));
+    const edit = h("button", { type: "button", class: "link-button dark", onclick: () => {
+      let list = JSON.parse(JSON.stringify(facts || [])); out.style.display = "none"; edit.style.display = "none";
+      const draw = () => { const cols = [["group", "Section"], ["label", "What"], ["value", "Value"], ["notes", "Notes"]];
+        ed.replaceChildren(h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "dl-rows" }, h("thead", {}, h("tr", {}, cols.map((c) => h("th", {}, c[1])), h("th"))), h("tbody", {}, list.map((r, i) => h("tr", {}, cols.map(([k, l]) => { const e = h("input", { type: "text", value: r[k] ?? "", "aria-label": l, class: k === "group" ? null : "wide" }); e.addEventListener("input", () => { r[k] = e.value; }); return h("td", {}, e); }), h("td", {}, h("button", { type: "button", class: "link-button danger", onclick: () => { list.splice(i, 1); draw(); } }, "Remove"))))))),
+          h("div", { class: "ws-row-btns" }, h("button", { type: "button", class: "link-button dark", onclick: () => { list.push({ group: list.length ? list[list.length - 1].group : "" }); draw(); } }, "+ Add a row"), h("button", { type: "button", class: "btn-small", onclick: () => save(list) }, "Save facts"), h("button", { type: "button", class: "link-button dark", onclick: () => { ed.replaceChildren(); out.style.display = edit.style.display = ""; } }, "Cancel"))); };
+      draw();
+    } }, "Edit facts");
+    box.append(out, edit, ed); return box;
+  }
+
+  // What the purchase looks like at other prices and rents, from the same assumptions.
+  function whatIfs(d) {
+    const P = purchase(d), box = h("div"), prices = [...new Set([-300000, -200000, -100000, -50000, 0, 50000, 100000].map((x) => P.price + x).filter((x) => x > 0))];
+    box.append(section("If the price changes"), table(["Price", "A square foot", "All in", "Value when done", "Profit", "Profit share", "Return on cost"], prices.map((v) => { const X = purchase({ ...d, price: v }); return { cls: v === P.price ? "total" : null, cells: [usd(v), usd(X.sf ? v / X.sf : null), usd(X.allIn), usd(X.valueDone), usd(X.profit), pct(X.valueDone ? X.profit / X.valueDone : null), pct(X.returnDone)] }; })));
+    const base = n0(d.newRentPsf), rents = [-4, -2, 0, 3, 6].map((x) => base + x).filter((x) => x > 0);
+    box.append(section("If the new rent comes in different"), table(["Rent a square foot", "Net income", "Value when done", "Most to pay", "Profit at this price"], rents.map((v) => { const X = purchase({ ...d, newRentPsf: v }); return { cls: v === base ? "total" : null, cells: [usd(v), usd(X.noiDone), usd(X.valueDone), usd(X.maxPrice), usd(X.profit)] }; })));
+    return box;
+  }
+  function rollView(d) {
+    const R = d.rentRoll || []; if (!R.length) return null;
+    const S = { paying: "Paying", unmatched: "Not on seller's list", vacant: "Vacant" }, P = purchase(d);
+    return h("div", {}, section("Rent roll", `${usd(P.rent)} a year from paying suites. Edit it under All assumptions.`), h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "grid dgrid" }, h("thead", {}, h("tr", {}, ["Suite", "Tenant", "Use", "Rent a month", "Counted as", "Lease ends", "Notes"].map((c, i) => h("th", { class: i === 3 ? "num" : null }, c)))), h("tbody", {}, R.map((r) => h("tr", {}, h("td", {}, r.suite || ""), h("td", {}, r.tenant || "—"), h("td", {}, r.use || ""), h("td", { class: "num" }, r.monthly ? usd(r.monthly) : "—"), h("td", {}, S[r.status]), h("td", {}, r.leaseEnd ? fmtDate(r.leaseEnd) : "unknown"), h("td", {}, h("span", { class: "muted small" }, r.notes || ""))))))),
+      (d.expenses || []).length ? [section("Expenses today", `${usd(P.opex)} a year.`), table(["Expense", "A year", "Paid back by tenants after the fix-up"], d.expenses.map((e) => ({ cells: [e.label, usd(e.amount), e.paidBack ? "Yes" : "No"] })))] : null);
+  }
+
+  // Deals drawn inside a building's own tab. `after` redraws that tab once something is saved.
+  function embed({ root, M, T, pick, after, full }) {
+    root0 = root; ctx0 = { M, T }; repaint = after;
+    const live = data.deals.filter((d) => d.status !== "closed"), mine = ordered(live.filter(pick)), box = h("div");
+    refreshTop = () => {};
+    if (!mine.length) return null;
+    const top = h("div"); box.append(top); refreshTop = () => drawTop(top, live); refreshTop();
+    mine.forEach((d) => { box.append(section("Planned"), card(d)); if (full && d.kind === "purchase") box.append(rollView(d) || "", whatIfs(d)); if (full || (d.facts || []).length) box.append(factsView(d.facts, (facts) => run({ op: "save", deal: { ...d, facts } }, "Saved."), `${d.name}: facts on file`)); });
+    return box;
+  }
+  const pageFacts = (id, root, after) => factsView(((data.pages || {})[id] || {}).facts, (facts) => { root0 = root; repaint = after; run({ op: "facts", page: id, facts }, "Saved."); }, "Building facts on file");
+
+  // Reads a prepared file. Buildings and old loans are matched to the live rows by name.
+  function importButton() {
+    const f = h("input", { type: "file", accept: ".json,application/json", hidden: true, "aria-label": "Import file" });
+    f.addEventListener("change", async () => {
+      const file = f.files[0]; f.value = ""; if (!file) return;
+      let j; try { j = JSON.parse(await file.text()); } catch { return toast("That isn't an import file for this page.", "err"); }
+      if (!j || (!Array.isArray(j.deals) && !j.pages)) return toast("That isn't an import file for this page.", "err");
+      const { T } = ctx0, hit = (list, want) => { const w = (want || []).map((x) => String(x).toLowerCase()); return w.length ? list.filter((r) => w.every((x) => String(r.name).toLowerCase().includes(x))) : []; };
+      const deals = (j.deals || []).map(({ matchBuilding, matchOldLoan, ...d }) => { const a = hit(T.assets.filter((r) => r.key.startsWith("sys:prop:")), matchBuilding), l = hit(T.liabs, matchOldLoan); return { ...d, assetKey: d.assetKey || (a.length === 1 ? a[0].key : null), payoffKeys: d.payoffKeys || (l.length === 1 ? [l[0].key] : []) }; });
+      await run({ op: "import", deals, pages: j.pages || {} }, "Imported.");
+    });
+    return h("div", { class: "ws-row-btns" }, h("button", { type: "button", class: "btn-small ghost", onclick: () => f.click() }, "Import a file…"), f);
+  }
+  const useContext = (root, M, T, after) => { root0 = root; ctx0 = { M, T }; repaint = after; };
+
   // For Canvass tabs: the deals with their results.
   async function forCanvass() {
     await load();
@@ -467,5 +530,5 @@
       rentRoll: d.rentRoll, expenses: d.expenses, fixupSchedulePct: d.schedule, openItems: (d.openItems || []).filter((x) => !x.done).map((x) => x.text), results: d.kind === "purchase" ? purchase(d) : d.kind === "project" ? { ...project(d), firstYear: projectYear(d, 0) } : d.payoff != null ? refi(d, 0) : null }));
   }
 
-  window.BSDeals = { tabs: [{ slug: "deals", name: "Planned Deals" }], render, load, forModel, overview, cashflowBar, forCanvass, get data() { return data; }, _math: { refi, purchase, purchaseYear, project, projectYear, moneyPath, stages } };
+  window.BSDeals = { tabs: [{ slug: "deals", name: "Planned Deals" }], render, load, forModel, overview, cashflowBar, forCanvass, embed, pageFacts, importButton, useContext, get data() { return data; }, _math: { refi, purchase, purchaseYear, project, projectYear, moneyPath, stages } };
 })();
