@@ -114,6 +114,19 @@
   const debtKey = (d) => (String(d.id).startsWith("pm-") ? `sys:pm:${d.id.slice(3)}` : d.id === "margin-implied" ? "sys:margin" : String(d.id).startsWith("m:") ? d.id : `sys:loan:${d.id}`);
   const entityOf = (assetKey) => (assetKey === "sys:portfolio" ? "portfolio" : assetKey && assetKey.startsWith("sys:prop:") ? assetKey.slice(9) : "other");
 
+  // A loan with its actual payment on file: a typed balance has the payments due since its date taken off, so it stays
+  // current without retyping. A connected account's balance is already current. `left` is the payments to go.
+  function levelLoan(r, balance, rate, live) {
+    if (!(r.payment > 0) || !(balance > 0)) return null;
+    const i = (rate || 0) / 1200, now = today(), step = (d, n) => { const t = +d.slice(0, 4) * 12 + +d.slice(5, 7) - 1 + n, y = Math.floor(t / 12), m = t % 12; return `${y}-${String(m + 1).padStart(2, "0")}-${String(Math.min(+d.slice(8, 10), new Date(Date.UTC(y, m + 1, 0)).getUTCDate())).padStart(2, "0")}`; };
+    if (r.payment <= balance * i) return null; // doesn't cover the interest: not a level payment
+    const first = r.nextDue || `${now.slice(0, 7)}-01`;
+    let bal = balance, n = 0, made = 0;
+    while (r.nextDue && step(first, n) <= now && n < 600) { if (!live && bal > 0 && step(first, n) > (r.asOf || "")) { bal = Math.max(bal - Math.min(r.payment - bal * i, bal), 0); made++; } n++; }
+    const left = bal > 0 ? Math.ceil((i ? -Math.log(1 - (bal * i) / r.payment) / Math.log(1 + i) : bal / r.payment) - 1e-6) : 0, next = step(first, n);
+    return { balance: bal, made, next, left, maturity: left ? step(first, n + left - 1) : null };
+  }
+
   // Called from the model: drop removed loans, use Plaid balances where tagged, and add liabilities entered here.
   function adjustDebts(debts) {
     if (!data) return debts;
@@ -141,13 +154,16 @@
       const rate = r.rate != null ? r.rate : a && a.liability && a.liability.rate != null ? a.liability.rate : 0;
       out.push({ id: k, key: k, name: r.name, lender: a ? a.institution : null, kind: "interest-only", floating: false, rate, baseRate: rate, secures: entityOf(r.linkedTo), linkedRow: r.linkedTo,
         guessed: false, balance: bal, source: a ? `Plaid ${a.institution} …${a.mask}` : `entered${r.asOf ? ` ${fmtDate(r.asOf)}` : ""}`, escrow: 0, plaid: !!a });
+      const L = levelLoan(r, bal, rate, !!a);
+      if (L && L.balance <= 0) out.pop(); // paid off
+      else if (L) { const x = out[out.length - 1]; Object.assign(x, { kind: "amortizing", payment: r.payment, next: L.next, left: L.left, payoff: L.maturity, balance: L.balance, made: L.made, own: true, balloon: 0 }); if (L.made) x.source += `, less ${L.made} payment${L.made === 1 ? "" : "s"} due since*`; }
     }
     // Terms entered on a building for a loan that is already a row here describe one loan: keep the row and its balance, with the schedule.
     for (const pm of out.filter((d) => String(d.id).startsWith("pm-"))) {
       const same = out.filter((d) => d.key.startsWith("m:") && d.secures === pm.secures && !["heloc", "margin"].includes((rows[d.key] || {}).type) && Math.abs(d.balance - pm.balance) <= 0.15 * pm.balance);
       if (same.length !== 1) continue;
       const m = same[0], rate = m.rate || pm.rate;
-      Object.assign(m, { kind: "amortizing", rate, baseRate: rate, lender: m.lender || pm.lender, payment: pm.payment, next: pm.next, left: pm.left, maturity: pm.maturity, balloon: pm.balloon, merged: pm.key, source: `${m.source}; terms from the building's page` });
+      Object.assign(m, { kind: "amortizing", rate, baseRate: rate, lender: m.lender || pm.lender, ...(m.own ? {} : { payment: pm.payment, next: pm.next, left: pm.left }), maturity: pm.maturity, balloon: pm.balloon, merged: pm.key, source: `${m.source}; terms from the building's page` });
       out.splice(out.indexOf(pm), 1);
     }
     return out;
@@ -202,8 +218,9 @@
       const gone = lead === "stored" && r.vistaAccountId && !va; // the link no longer lists it: keep the last value, say so
       const v = P && P.value != null ? P.value : lead === "plaid" && a ? a.current : va ? va.value : r.value;
       const d = r.side === "liability" ? M.debts.find((x) => x.key === k) : null;
-      add({ key: k, side: r.side, type: r.type, name: r.name, value: v || 0, rate: d ? d.rate : r.rate, src: lead === "plaid" && a ? "Plaid" : va || gone ? "Vista" : "Manual", manual: true, pair: P || null,
-        basis: lead === "plaid" && a && r.vistaAccountId ? `Plaid ${a.institution} …${a.mask}${P && P.asOf ? `, ${fmtDate(P.asOf)}` : ""}${P && P.why ? ` (${P.why})` : ""}` : va ? `VistaBalancer${va.custodian ? `, ${va.custodian}` : ""}${va.asOf ? `, ${fmtDate(va.asOf)}` : ""}${B.vista && B.vista.error ? " (link down; last read)" : ""}` : gone ? `VistaBalancer no longer lists this account; value from ${fmtDate(r.asOf)}` : a ? `Plaid ${a.institution} …${a.mask}${a.liability && a.liability.nextDue ? `, next payment due ${fmtDate(a.liability.nextDue)}` : ""}` : `entered${r.asOf ? ` ${fmtDate(r.asOf)}` : ""}` });
+      const lv = d && d.made ? d : r.side === "liability" && lead !== "plaid" && !d && r.payment > 0 && !hidden.has(k) ? { balance: 0, source: "paid off, by its payments*" } : null;
+      add({ key: k, side: r.side, type: r.type, name: r.name, value: lv ? lv.balance : v || 0, debt: d || undefined, rate: d ? d.rate : r.rate, src: lead === "plaid" && a ? "Plaid" : va || gone ? "Vista" : "Manual", manual: true, pair: P || null,
+        basis: lv ? lv.source : lead === "plaid" && a && r.vistaAccountId ? `Plaid ${a.institution} …${a.mask}${P && P.asOf ? `, ${fmtDate(P.asOf)}` : ""}${P && P.why ? ` (${P.why})` : ""}` : va ? `VistaBalancer${va.custodian ? `, ${va.custodian}` : ""}${va.asOf ? `, ${fmtDate(va.asOf)}` : ""}${B.vista && B.vista.error ? " (link down; last read)" : ""}` : gone ? `VistaBalancer no longer lists this account; value from ${fmtDate(r.asOf)}` : a ? `Plaid ${a.institution} …${a.mask}${a.liability && a.liability.nextDue ? `, next payment due ${fmtDate(a.liability.nextDue)}` : ""}` : `entered${r.asOf ? ` ${fmtDate(r.asOf)}` : ""}` });
     }
     // Linked liabilities against each asset.
     const linkOf = (r) => {
@@ -262,8 +279,9 @@
         return s;
       } },
       { label: "Rate", num: 1, get: (r) => (r.rate != null && r.rate !== 0 ? pct(r.rate / 100, 2) : "—") },
+      { label: "Payment / month", num: 1, get: (r) => (r.debt && r.debt.payment ? h("span", { title: r.debt.next ? `Next due ${fmtDate(r.debt.next)}` : null }, usd(r.debt.payment)) : "—") },
       { label: "Source", get: (r) => h("span", { class: "muted small" }, r.basis || "") },
-    ], { label: "Total liabilities", cells: [usd(-T.totalLiab), "", "", ""] }, run);
+    ], { label: "Total liabilities", cells: [usd(-T.totalLiab), "", "", "", ""] }, run);
     wrap.append(h("h4", { class: "inc-head" }, "Liabilities"), ltab, h("div", { class: "bs-bar" }, h("button", { type: "button", class: "btn-small", onclick: () => openAdd("liability") }, "+ Add liability")));
     const addBoxL = h("div"); wrap.append(addBoxL);
 
@@ -336,6 +354,7 @@
       const value = h("input", { type: "number", step: "0.01", min: "0", placeholder: side === "asset" ? "value" : "amount owed" });
       const asOf = h("input", { type: "date", value: today() });
       const rate = h("input", { type: "number", step: "0.01", min: "0", placeholder: "e.g. 7.25" });
+      const pay = h("input", { type: "number", step: "0.01", min: "0" }), due = h("input", { type: "date" });
       let typeSel = typeSelect(side, side === "asset" ? "checking" : "cc");
       const link = h("select", { class: "ws-select" }, assetOpts.map(([v, l]) => h("option", { value: v }, l)));
       const note = h("p", { class: "note" });
@@ -357,12 +376,13 @@
       src.addEventListener("change", sync); pSel.addEventListener("change", sync); vSel.addEventListener("change", sync); typeSel.addEventListener("change", sync);
       save.addEventListener("click", () => {
         const isP = src.value === "plaid", isV = src.value === "vista";
-        run({ op: "add", row: { side, type: typeSel.value, name: name.value || null, plaidAccountId: isP ? pSel.value : null, vistaAccountId: isV ? vSel.value : null, value: isP || isV ? null : value.value, asOf: asOf.value, rate: rate.value, linkedTo: link.value || null } }, "Added.").then(() => box.replaceChildren());
+        run({ op: "add", row: { side, type: typeSel.value, name: name.value || null, plaidAccountId: isP ? pSel.value : null, vistaAccountId: isV ? vSel.value : null, value: isP || isV ? null : value.value, asOf: asOf.value, rate: rate.value, payment: pay.value, nextDue: due.value, linkedTo: link.value || null } }, "Added.").then(() => box.replaceChildren());
       });
       box.replaceChildren(h("div", { class: "bs-form" },
         h("div", { class: "ws-row" }, field("From", src), field("Plaid account", pSel), field("Vista account", vSel), field("Type", typeSel)),
         h("div", { class: "ws-row" }, field("Name", name), field(side === "asset" ? "Value $" : "Balance owed $", value), field("As of", asOf),
           side === "liability" ? field("Rate %", rate, "Optional; Plaid fills it for cards and loans it covers") : null, side === "liability" ? field("Linked to", link) : null),
+        side === "liability" ? h("div", { class: "ws-row" }, field("Payment a month $", pay, "Principal and interest, for a loan with a set payment"), field("Next payment due", due)) : null,
         note, h("div", { class: "ws-row-btns" }, save, h("button", { type: "button", class: "link-button dark", onclick: () => box.replaceChildren() }, "Cancel"))));
       if (plaidAcct) { src.value = "plaid"; pSel.value = plaidAcct.id; }
       if (vistaAcct) { src.value = "vista"; vSel.value = vistaAcct.id; }
@@ -436,10 +456,11 @@
       const typeSel = typeSelect(side, r.type);
       const name = h("input", { type: "text", value: r.name || "" });
       const fromFeed = !!(r.plaidAcct || r.vistaAccountId);
-      const value = h("input", { type: "number", step: "0.01", value: r.manual && !fromFeed ? r.value : "" });
+      const value = h("input", { type: "number", step: "0.01", value: r.manual && !fromFeed ? (side === "liability" ? (data.balance.rows[r.key] || {}).value ?? r.value : r.value) : "" });
       const asOf = h("input", { type: "date", value: (data.balance.rows[r.key] || {}).asOf || today() });
       const implied = r.key === "sys:margin";
       const rate = h("input", { type: "number", step: "0.01", min: "0", max: "30", value: (data.balance.rows[r.key] || {}).rate ?? "", placeholder: implied && r.rate != null ? `${(+r.rate).toFixed(2)} assumed` : null });
+      const st = data.balance.rows[r.key] || {}, pay = h("input", { type: "number", step: "0.01", min: "0", value: st.payment ?? "" }), due = h("input", { type: "date", value: st.nextDue || "" });
       const usedBy = {}; Object.entries(data.balance.rows).forEach(([k, x]) => { if (x.plaidAccountId && !(data.balance.hidden || []).includes(k)) usedBy[x.plaidAccountId] = k; });
       const tagOpts = [["", "Not tagged"]].concat(data.plaid.filter((a) => !usedBy[a.id] || usedBy[a.id] === r.key).map((a) => [a.id, plaidLabel(a)]));
       const tag = h("select", { class: "ws-select" }, tagOpts.map(([v, l]) => { const o = h("option", { value: v }, l); if ((r.plaidAccountId || "") === v) o.selected = true; return o; }));
@@ -453,7 +474,7 @@
       const save = h("button", { type: "button", class: "btn-small" }, "Save");
       save.addEventListener("click", async () => {
         const patch = { type: typeSel.value, name: name.value };
-        if (isManual) Object.assign(patch, { value: value.value, asOf: asOf.value, rate: rate.value });
+        if (isManual) Object.assign(patch, { value: value.value, asOf: asOf.value, rate: rate.value, ...(side === "liability" ? { payment: pay.value, nextDue: due.value } : {}) });
         if (implied) patch.rate = rate.value;
         await run({ op: "update", key: r.key, patch }, "Saved.");
         if (canVista && (vTag.value || null) !== (r.vistaAccountId || null)) await run({ op: "tag", key: r.key, vistaAccountId: vTag.value || null }, "Saved.");
@@ -462,10 +483,11 @@
       const hint = r.key === "sys:portfolio" ? "The value comes from the latest positions (Schwab export, or Plaid's holdings once tagged); the Plaid tag also feeds its transactions into performance, income and tax lots."
         : r.key.startsWith("sys:prop:") ? "Value, rent and loans are on the building's own page." : r.key.startsWith("sys:loan:") ? "Terms are on the Admin tab; a Plaid tag keeps the balance current." : r.key.startsWith("sys:pm:") ? "Terms are on the building's own page; a Plaid tag keeps the balance current."
         : isManual && side === "asset" && (canVista || r.vistaAccountId) ? `Tag a Vista account, a Plaid account, or both. With both, the row uses Vista's value and checks it against Plaid's on every read; Plaid takes over if VistaBalancer falls more than a few days behind, and either one carries the row alone if the other goes away.${r.pair && r.pair.isPortfolio ? " This Plaid account is the one the Schwab Accounts, Income and Tax Plan tabs are built from." : ""}`
+        : isManual && side === "liability" ? "With a payment a month, the forecast splits it into interest and principal, and a balance typed here has each payment taken off as it comes due. Leave the payment blank for interest only."
         : implied ? "This loan comes from the margin balance on the positions export. Leave the rate blank to use the Fed Funds upper bound + 0.75%. The Cash Flow tab's change in floating rates is added on top." : "";
       const ed = h("tr", { class: "bs-edit" }, h("td", { colspan: String(cols.length + 3) }, h("div", { class: "bs-form" },
         h("div", { class: "ws-row" }, field("Name", name), field("Type", typeSel), canTag ? field("Plaid account", tag) : null, canVista ? field("Vista account", vTag) : null),
-        isManual ? h("div", { class: "ws-row" }, fromFeed ? null : field(side === "asset" ? "Value $" : "Balance owed $", value), fromFeed ? null : field("As of", asOf), side === "liability" ? field("Rate %", rate) : null) : null,
+        isManual ? h("div", { class: "ws-row" }, fromFeed ? null : field(side === "asset" ? "Value $" : "Balance owed $", value), fromFeed ? null : field("As of", asOf), side === "liability" ? field("Rate %", rate) : null, side === "liability" ? field("Payment a month $", pay) : null, side === "liability" ? field("Next payment due", due) : null) : null,
         implied ? h("div", { class: "ws-row" }, field("Rate %", rate)) : null,
         hint ? h("p", { class: "note" }, hint) : null,
         h("div", { class: "ws-row-btns" }, save, h("button", { type: "button", class: "link-button dark", onclick: () => ed.remove() }, "Cancel")))));

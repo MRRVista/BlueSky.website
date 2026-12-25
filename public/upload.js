@@ -48,11 +48,13 @@
     return f.text();
   }
 
-  async function sendTaxDetails(f) {
+  // Prepared files: building tax details go to the Inputs page's store, loan terms to the balance sheet.
+  async function sendPrepared(f) {
     const say = (ok, m) => { const p = h("p", "msg " + (ok ? "ok" : "err")); p.append(h("strong", null, f.name + ": "), document.createTextNode(m)); return p; };
     let file; try { file = JSON.parse(await f.text()); } catch { return say(false, "This file couldn't be read."); }
-    if (file.kind !== "building-tax-details") return say(false, "Not recognized. Planned-deal files are imported on the Planned Deals tab.");
-    const r = await fetch("/api/inputs", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "importTax", file }) });
+    const to = { "building-tax-details": ["/api/inputs", "importTax"], "loan-terms": ["/api/balance", "importLoans"] }[file && file.kind];
+    if (!to) return say(false, "Not recognized. Planned-deal files are imported on the Planned Deals tab.");
+    const r = await fetch(to[0], { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: to[1], file }) });
     if (r.status === 401) { location.replace("/"); return say(false, "Sign in again."); }
     const d = await r.json().catch(() => ({}));
     return say(r.ok, r.ok ? `Saved. ${(d.done || []).join("; ")}.` : d.error || "Couldn't save. Try again.");
@@ -62,11 +64,11 @@
     const all = [...fileList];
     const pdfs = all.filter((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf");
     let files = all.filter((f) => !pdfs.includes(f) && (/\.(csv|xlsx|xls)$/i.test(f.name) || f.type === "text/csv"));
-    // A prepared file of building tax details goes to the Inputs page's store.
+    // Prepared files of building tax details or loan terms.
     const jsons = all.filter((f) => /\.json$/i.test(f.name));
     if (jsons.length) {
       const out = [];
-      for (const f of jsons) out.push(await sendTaxDetails(f));
+      for (const f of jsons) out.push(await sendPrepared(f));
       results.replaceChildren(...out);
       if (jsons.length === all.length) { input.value = ""; return; }
     }
