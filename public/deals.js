@@ -55,15 +55,37 @@
   const lastFixYear = (d) => { let k = 0; (d.schedule || []).forEach((x, i) => { if (n0(x) > 0) k = i; }); return k; };
 
   function project(d) {
-    const cost = n0(d.cost), down = cost * (d.downPct == null || d.downPct === "" ? 100 : n0(d.downPct)) / 100, loan = cost - down;
+    const cost = n0(d.cost) + n0(d.extraCost), down = cost * (d.downPct == null || d.downPct === "" ? 100 : n0(d.downPct)) / 100, loan = cost - down;
     return { cost, down, loan, payment: loan ? pmt(loan, n0(d.rate), Math.round(n0(d.termYears) * 12)) : 0 };
   }
   function projectYear(d, y) {
     const units = n0(d.units), kwh = units * n0(d.usePerDay) * 365 * Math.pow(1 + n0(d.useGrowth) / 100, y), sg = Math.pow(1 + n0(d.serviceGrowth) / 100, y);
-    const rent = kwh * n0(d.price), opex = kwh * n0(d.energyCost) + serviceCost(d, kwh, units, sg) + n0(d.otherOpex);
+    const g = (v) => Math.pow(1 + n0(v) / 100, y), rent = kwh * n0(d.price) * g(d.priceGrowth), opex = kwh * n0(d.energyCost) * g(d.energyGrowth) + serviceCost(d, kwh, units, sg) + n0(d.otherOpex);
     return { y, kwh, rent, opex, noi: rent - opex };
   }
   const serviceCost = (d, kwh, units, sg) => Math.max(kwh * n0(d.serviceFee) * sg, units * n0(d.serviceMin) * 12);
+
+  // A project's own numbers over 15 years. Money in and out before tax; the loan is shown apart from the project's own return.
+  const LIFE = 15;
+  function projectPlan(d) {
+    const J = project(d), rate = n0(d.discountRate == null || d.discountRate === "" ? 10 : d.discountRate) / 100, service = J.payment * 12, term = Math.min(Math.ceil(n0(d.termYears)), LIFE);
+    let cum = -J.cost, npv = -J.cost, payback = null;
+    const years = Array.from({ length: LIFE }, (_, y) => {
+      const f = projectYear(d, y), debt = J.loan && y < term ? service * Math.min(n0(d.termYears) - y, 1) : 0;
+      if (payback == null && f.noi > 0 && cum + f.noi >= 0) payback = y - cum / f.noi;
+      cum += f.noi; npv += f.noi / Math.pow(1 + rate, y + 1);
+      return { ...f, debt, after: f.noi - debt, cum };
+    });
+    const loanYears = years.slice(0, term);
+    return { ...J, rate, service, years, npv, payback, avgRent: sum(years, (x) => x.rent) / LIFE, cover1: service ? years[0].noi / service : null, coverAvg: service && loanYears.length ? sum(loanYears, (x) => x.noi) / sum(loanYears, (x) => x.debt) : null };
+  }
+  // The use a day, per unit, at which the first year's net income just covers the loan payment (or its costs, with no loan).
+  function breakEvenUse(d) {
+    const need = project(d).payment * 12, noi = (u) => projectYear({ ...d, usePerDay: u }, 0).noi;
+    let lo = 0, hi = 5000; if (!n0(d.units) || noi(hi) < need) return null;
+    for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (noi(m) >= need) hi = m; else lo = m; }
+    return hi;
+  }
 
   // Month a deal happens in the forecast. A planned date that has already passed moves to the next month.
   const monthOf = (d, startYM) => { const ym = String(d.closeDate).slice(0, 7); return startYM && ym < startYM ? startYM : ym; };
@@ -242,8 +264,8 @@
     purchase: ["Building", ["name", "Name", "text"], ["address", "Address", "text"], ["title", "Who takes title", "text"], ["squareFeet", "Square feet", "1"], ["altSquareFeet", "Square feet if measured smaller", "1", "Shown beside the main case"], ["landPct", "Land, % of price", "1", "For depreciation; 20 if blank"],
       "After the fix-up", ["newRentPsf", "New rent per square foot $", "0.5"], ["newOccupancyPct", "Occupancy %", "1"], ["reservePct", "Repair reserve, % of income", "0.5"], ["capRate", "Cap rate %", "0.25"], ["targetProfitPct", "Profit wanted, % of finished value", "1"], ["rentGrowth", "New rent growth % / yr", "0.5"], ["expenseGrowth", "Expense growth % / yr", "0.5"],
       "Fix-up cost", ["suitePsf", "Suite renovation per square foot $", "1"], ["exterior", "Exterior $", "1000"], ["leasing", "Leasing commissions $", "1000"], ["occupiedPct", "Occupied today, %", "1"], ["fixupRate", "Renovation loan rate %", "0.1", "Used only when a loan pays"], ["fixupAmortYears", "Renovation loan years", "1"]],
-    project: ["Loan", ["name", "Name", "text"], ["rate", "Interest rate %", "0.1"], ["termYears", "Loan term, years", "1"], "Income", ["units", "Charging posts", "1"], ["usePerDay", "kWh a day, per post", "5"], ["useGrowth", "Use growth % / yr", "0.5"], ["price", "Price per kWh $", "0.01"],
-      "Costs", ["energyCost", "Electricity per kWh $", "0.01"], ["serviceFee", "Service fee per kWh $", "0.01"], ["serviceMin", "Service minimum, per post a month $", "10"], ["serviceGrowth", "Service fee growth % / yr", "0.5"], ["otherOpex", "Other costs a year $", "500"]],
+    project: ["Loan", ["name", "Name", "text"], ["rate", "Interest rate %", "0.1"], ["termYears", "Loan term, years", "1"], ["extraCost", "Costs not in the quote yet $", "1000", "Permits, engineering, restoration"], ["discountRate", "Discount rate %", "0.5", "For the 15-year value; 10 if blank"], "Income", ["units", "Charging posts", "1"], ["usePerDay", "kWh a day, per post", "5"], ["useGrowth", "Use growth % / yr", "0.5"], ["price", "Price per kWh $", "0.01"], ["priceGrowth", "Price growth % / yr", "0.5"],
+      "Costs", ["energyCost", "Electricity per kWh $", "0.01"], ["energyGrowth", "Electricity cost growth % / yr", "0.5"], ["serviceFee", "Service fee per kWh $", "0.01"], ["serviceMin", "Service minimum, per post a month $", "10"], ["serviceGrowth", "Service fee growth % / yr", "0.5"], ["otherOpex", "Other costs a year $", "500"]],
   };
   const BLANK = { refi: { amortYears: 30, termYears: 5 }, purchase: { closingPct: 1.5, newOccupancyPct: 95, occupiedPct: 100, reservePct: 2, capRate: 8, targetProfitPct: 20, rentGrowth: 2, expenseGrowth: 0, landPct: 20, fixupPaidWith: "cash", fixupAmortYears: 25, schedule: [], rentRoll: [], expenses: [] }, project: { downPct: 100, units: 0 } };
 
@@ -369,9 +391,34 @@
       if (un) box.append(h("p", { class: "note" }, `${un} tenant${un > 1 ? "s" : ""} on the lobby directory ${un > 1 ? "don't" : "doesn't"} match the seller's rent list, so no rent is counted for ${un > 1 ? "them" : "it"}.`));
     } else {
       const J = project(d), y1 = projectYear(d, 0);
-      box.append(kpis([{ label: "Cash needed", value: usd(J.down), sub: J.loan ? `${usd(J.loan)} borrowed` : "no loan", lead: true }, { label: "First-year net income", value: usd(y1.noi), sub: "before the loan payment" }, { label: "First year after the loan", value: usd(y1.noi - J.payment * 12), sub: J.loan ? `${usd(J.payment)} a month` : "" }]));
+      box.append(kpis([{ label: "Cash needed", value: usd(J.down), sub: J.loan ? `${usd(J.loan)} borrowed` : "no loan", lead: true }, { label: "First-year net income", value: usd(y1.noi), sub: "before the loan payment" }, { label: "First year after the loan", value: usd(y1.noi - J.payment * 12), sub: J.loan ? `${usd(J.payment)} a month` : "" }]), projectView(d));
     }
     if (d.closeDate && d.closeDate < today()) box.append(h("p", { class: "dl-warn" }, `The planned date, ${fmtDate(d.closeDate)}, has passed. Mark it closed or change the date. Until then the forecast starts it next month.`));
+    return box;
+  }
+
+  // Everything about a per-use project: how use, price and power cost change it, year by year, and who's nearby.
+  function projectView(d) {
+    const P = projectPlan(d), box = h("div"), yrs = (n) => (n == null ? `over ${LIFE}` : n.toFixed(1)), use = n0(d.usePerDay);
+    if (!n0(d.units)) return box;
+    const be = breakEvenUse(d), share = be && use ? be / use : null;
+    box.append(kpis([{ label: "Pays for itself in", value: P.payback == null ? `Over ${LIFE} years` : `${yrs(P.payback)} years`, sub: "before any loan payment or tax" }, { label: `Value over ${LIFE} years`, value: usd(P.npv), sub: `today's dollars at ${Math.round(P.rate * 1000) / 10}% a year, after the cost` },
+      ...(P.service ? [{ label: "Coverage in the first year", value: mult(P.cover1), sub: `averages ${mult(P.coverAvg)} over the loan` }] : []),
+      { label: P.service ? "Use needed to cover the loan" : "Use needed to cover costs", value: be == null ? "—" : `${Math.ceil(be)} kWh`, sub: `a day, per post${share ? `; the plan assumes ${use}` : ""}` }, { label: "Average yearly revenue", value: usd(P.avgRent), sub: `over ${LIFE} years` }]));
+    if (P.cover1 != null && P.cover1 < 1) box.append(h("p", { class: "dl-warn" }, `The first year would be ${usd(Math.abs(P.years[0].after))} short of the loan payments.`));
+    const cases = (d.useCases || []).slice(); if (!cases.some((c) => n0(c.usePerDay) === use)) cases.push({ label: "As entered", usePerDay: use });
+    cases.sort((a, b) => n0(b.usePerDay) - n0(a.usePerDay));
+    const col = cases.map((c) => projectPlan({ ...d, usePerDay: c.usePerDay })), r = (label, f, cls) => ({ cls, cells: [label, ...col.map(f)] });
+    box.append(h("h4", { class: "inc-head" }, "If people use it more or less"), table(["", ...cases.map((c) => c.label || `${c.usePerDay} kWh`)], [r("kWh a day, per post", (_, i) => String(n0(cases[i].usePerDay))), r("First-year revenue", (p) => usd(p.years[0].rent)), r("First-year net income", (p) => usd(p.years[0].noi), "sum"),
+      ...(P.service ? [r("First year after the loan", (p) => usd(p.years[0].after)), r("Coverage, first year", (p) => mult(p.cover1)), r("Coverage, loan average", (p) => mult(p.coverAvg))] : []), r("Pays for itself, years", (p) => yrs(p.payback)), r(`Value over ${LIFE} years`, (p) => usd(p.npv), "total")]));
+    const noted = cases.filter((c) => c.notes); if (noted.length) box.append(h("p", { class: "note" }, noted.map((c) => `${c.label}: ${c.notes}`).join(" ")));
+    const step = (v, by) => Math.round((v + by) * 1000) / 1000, prices = [-0.1, -0.05, 0, 0.05].map((x) => step(n0(d.price), x)).filter((x) => x > 0), power = [-0.02, 0, 0.02, 0.05].map((x) => step(n0(d.energyCost), x)).filter((x) => x > 0), c$ = (v) => "$" + v.toFixed(2);
+    box.append(h("details", {}, h("summary", {}, "If the price or the cost of power changes"), h("p", { class: "note" }, `First-year net income${P.service ? ` before the ${usd(P.service)} of loan payments` : ""}.`),
+      table(["Price to drivers", ...power.map((e) => `Power at ${c$(e)}`)], prices.map((p) => ({ cls: p === n0(d.price) ? "total" : null, cells: [`${c$(p)} a kWh`, ...power.map((e) => usd(projectYear({ ...d, price: p, energyCost: e }, 0).noi))] })))));
+    box.append(h("details", {}, h("summary", {}, `Year by year, ${LIFE} years`), table(["", "Revenue", "Costs", "Net income", ...(P.service ? ["Loan payments", "Left over"] : []), "Paid back so far"], P.years.map((x) => ({ cells: [`Year ${x.y + 1}`, usd(x.rent), usd(-x.opex), usd(x.noi), ...(P.service ? [usd(-x.debt), usd(x.after)] : []), usd(x.cum)] }))),
+      h("p", { class: "note" }, "Before tax. Depreciation isn't counted here or in the Cash Flow forecast's tax for this project.")));
+    if ((d.nearby || []).length) { const N = d.nearby.slice().sort((a, b) => n0(a.miles) - n0(b.miles));
+      box.append(h("details", {}, h("summary", {}, `Nearby chargers (${N.length})`), table(["Site", "Miles", "Stalls", "Price a kWh", "Top speed, kW", "Hardware"], N.map((x) => ({ cells: [x.name, x.miles == null ? "—" : String(x.miles), x.stalls == null ? "—" : String(x.stalls), x.price == null ? "—" : c$(x.price), x.maxKw == null ? "—" : String(x.maxKw), x.notes || ""] }))))); }
     return box;
   }
 
@@ -409,6 +456,10 @@
       more.append(rowsEditor("Expenses today", "expenses", [["label", "Expense", "text"], ["amount", "A year $", "number"], ["paidBack", "Tenants pay it back after the fix-up", "check"]]));
       more.append(rowsEditor("Rent roll", "rentRoll", [["suite", "Suite", "text"], ["tenant", "Tenant", "text"], ["use", "Use", "text"], ["monthly", "Rent a month $", "number"], ["status", "Counted as", [["paying", "Paying"], ["unmatched", "Not on seller's list"], ["vacant", "Vacant"]]], ["leaseEnd", "Lease ends", "date"], ["notes", "Notes", "text"]], "Only suites marked Paying count as rent."));
     }
+    if (d.kind === "project") {
+      more.append(rowsEditor("Levels of use to compare", "useCases", [["label", "Name", "text"], ["usePerDay", "kWh a day, per post", "number"], ["notes", "Notes", "text"]]));
+      more.append(rowsEditor("Nearby chargers", "nearby", [["name", "Site", "text"], ["miles", "Miles", "number"], ["stalls", "Stalls", "number"], ["price", "Price a kWh $", "number"], ["maxKw", "Top speed, kW", "number"], ["notes", "Hardware", "text"]]));
+    }
     const notes = h("textarea", { rows: 3 }); notes.value = d.notes || ""; notes.addEventListener("input", () => set({ notes: notes.value }));
     more.append(h("h4", { class: "inc-head" }, "Notes"), h("div", {}, field("Notes", notes)));
     el.append(more);
@@ -425,7 +476,7 @@
           let e;
           if (Array.isArray(type)) { e = h("select", { "aria-label": label }, type.map(([v, l]) => { const o = h("option", { value: v }, l); if (v === (r[k] || type[0][0])) o.selected = true; return o; })); e.addEventListener("change", () => upd(i, k, e.value)); }
           else if (type === "check") { e = h("input", { type: "checkbox", "aria-label": label }); e.checked = !!r[k]; e.addEventListener("change", () => upd(i, k, e.checked)); }
-          else { e = h("input", { type, step: type === "number" ? "any" : null, value: r[k] ?? "", "aria-label": label, class: ["tenant", "text", "notes", "label"].includes(k) ? "wide" : null }); e.addEventListener("input", () => upd(i, k, e.value === "" ? null : type === "number" ? Number(e.value) : e.value)); }
+          else { e = h("input", { type, step: type === "number" ? "any" : null, value: r[k] ?? "", "aria-label": label, class: ["tenant", "text", "notes", "label", "name"].includes(k) ? "wide" : null }); e.addEventListener("input", () => upd(i, k, e.value === "" ? null : type === "number" ? Number(e.value) : e.value)); }
           return h("td", {}, e);
         };
         box.replaceChildren(...[title ? h("h4", { class: "inc-head" }, title) : null, note ? h("p", { class: "note" }, note) : null,
@@ -464,7 +515,7 @@
       const P = purchase(d), rows = T.assets.filter((a) => a.key.startsWith("m:") && !a.plaidAccountId && !a.vistaAccountId);
       form.append(inp("price", "Final price $", P.price), inp("costs", "Closing costs $", r2(P.closing)), sel("paidFrom", "Paid from", [["existing", "An account that updates by itself"], ...rows.map((a) => [a.key, `${a.name} (${usd(a.value)})`])]));
       what = "The building is added to the balance sheet, with its own page, at its price, with today's rent and expenses as its starting figures. The fix-up plan keeps running in the forecast while Include is ticked.";
-    } else { form.append(inp("cost", "Final cost $", d.cost)); what = "The project leaves the forecast. Add its loan and equipment on the Overview."; }
+    } else { form.append(inp("cost", "Final cost $", project(d).cost)); what = "The project leaves the forecast. Add its loan and equipment on the Overview."; }
     const b = h("button", { type: "button", class: "btn-small" }, "Make it real");
     b.addEventListener("click", async () => { b.disabled = true; const final = Object.fromEntries(Object.entries(v).map(([k, e]) => [k, e.value])); const ok = await run({ op: "close", id: d.id, final }, "Closed."); if (ok) { window.dispatchEvent(new CustomEvent("bs:data-changed", { detail: ["balance", "properties", "loans"] })); repaint === paint ? render("deals", root0) : repaint(); } b.disabled = false; });
     box.append(h("p", { class: "note" }, `Replace these with the figures on the closing statement. ${what}`), form, h("div", { class: "ws-row-btns" }, b));
@@ -527,10 +578,10 @@
     f.addEventListener("change", async () => {
       const file = f.files[0]; f.value = ""; if (!file) return;
       let j; try { j = JSON.parse(await file.text()); } catch { return toast("That isn't an import file for this page.", "err"); }
-      if (!j || (!Array.isArray(j.deals) && !j.pages)) return toast("That isn't an import file for this page.", "err");
+      if (!j || (!Array.isArray(j.deals) && !j.pages && !Array.isArray(j.corrections))) return toast("That isn't an import file for this page.", "err");
       const { T } = ctx0, hit = (list, want) => { const w = (want || []).map((x) => String(x).toLowerCase()); return w.length ? list.filter((r) => w.every((x) => String(r.name).toLowerCase().includes(x))) : []; };
       const deals = (j.deals || []).map(({ matchBuilding, matchOldLoan, ...d }) => { const a = hit(T.assets.filter((r) => r.key.startsWith("sys:prop:")), matchBuilding), l = hit(T.liabs, matchOldLoan); return { ...d, assetKey: d.assetKey || (a.length === 1 ? a[0].key : null), payoffKeys: d.payoffKeys || (l.length === 1 ? [l[0].key] : []) }; });
-      await run({ op: "import", deals, pages: j.pages || {} }, "Imported.");
+      await run({ op: "import", deals, pages: j.pages || {}, corrections: j.corrections || [] }, "Imported.");
     });
     return h("div", { class: "ws-row-btns" }, h("button", { type: "button", class: "btn-small ghost", onclick: () => f.click() }, "Import a file…"), f);
   }
@@ -540,8 +591,8 @@
   async function forCanvass() {
     await load();
     return data.deals.filter((d) => d.status !== "closed").map((d) => ({ name: d.name, kind: d.kind, included: d.on !== false, closeDate: d.closeDate, assumptions: Object.fromEntries(Object.entries(d).filter(([k, v]) => v != null && typeof v !== "object" && !/^(id|created|updated|status|on|kind|name|closeDate|notes)/.test(k))),
-      rentRoll: d.rentRoll, expenses: d.expenses, fixupSchedulePct: d.schedule, openItems: (d.openItems || []).filter((x) => !x.done).map((x) => x.text), results: d.kind === "purchase" ? purchase(d) : d.kind === "project" ? { ...project(d), firstYear: projectYear(d, 0) } : d.payoff != null ? refi(d, 0) : null }));
+      rentRoll: d.rentRoll, expenses: d.expenses, fixupSchedulePct: d.schedule, openItems: (d.openItems || []).filter((x) => !x.done).map((x) => x.text), results: d.kind === "purchase" ? purchase(d) : d.kind === "project" ? { ...projectPlan(d), breakEvenUsePerDay: breakEvenUse(d) } : d.payoff != null ? refi(d, 0) : null }));
   }
 
-  window.BSDeals = { tabs: [{ slug: "deals", name: "Planned Deals" }], render, load, forModel, overview, cashflowBar, forCanvass, embed, pageFacts, importButton, useContext, get data() { return data; }, _math: { refi, purchase, purchaseYear, project, projectYear, moneyPath, stages } };
+  window.BSDeals = { tabs: [{ slug: "deals", name: "Planned Deals" }], render, load, forModel, overview, cashflowBar, forCanvass, embed, pageFacts, importButton, useContext, get data() { return data; }, _math: { refi, purchase, purchaseYear, project, projectYear, projectPlan, breakEvenUse, moneyPath, stages } };
 })();
