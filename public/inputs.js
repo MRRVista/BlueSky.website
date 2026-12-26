@@ -462,15 +462,16 @@
       field("Bonus depreciation %", dep.bonus, "100% for property acquired after 1/19/2025 (P.L. 119-21); Illinois adds it back")));
     const schRows = h("tbody"), schLand = numIn(d0.land, "1000");
     const schRow = (a) => {
-      const f = { label: txtIn(a.label), cost: numIn(a.cost, "1"), life: sel([[5, "5 years"], [7, "7 years"], [15, "15 years"], [27.5, "27.5 years"], [39, "39 years"]], a.life || 39), placedInService: dateIn(a.placedInService), bonusPct: numIn(a.bonusPct ?? 0, "1") }, est = h("input", { type: "checkbox", checked: !!a.estimated });
+      const f = { label: txtIn(a.label), cost: numIn(a.cost, "1"), life: sel([[5, "5 years"], [7, "7 years"], [15, "15 years"], [27.5, "27.5 years"], [39, "39 years"]], a.life || 39), placedInService: dateIn(a.placedInService), bonusPct: numIn(a.bonusPct ?? 0, "1"),
+        method: sel([["", "Half-year table"], ["mq", "Mid-quarter"], ["mqsl", "Mid-quarter, straight-line"], ["amort", "Monthly (loan or closing costs)"], ["full", "Expensed in year one"]], a.method || "") }, est = h("input", { type: "checkbox", checked: !!a.estimated });
       const tr = h("tr", {}, Object.values(f).map((i) => h("td", {}, i)), h("td", { style: "text-align:center" }, est), h("td", {}, h("button", { class: "link-button danger", type: "button", onclick: () => tr.remove() }, "×")));
       tr._get = () => ({ ...Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value])), estimated: est.checked });
       return tr;
     };
     (d0.schedule || []).forEach((a) => schRows.append(schRow(a)));
     rentOnly.append(h("h4", { class: "inc-head" }, "Depreciation schedule from the tax return (optional)"),
-      h("p", { class: "note" }, "One row per line of the filed schedule, each with its own date. When there are rows here they replace the land share, study percentages and dates above, so bonus depreciation taken in an earlier year isn't taken again."),
-      h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "grid dgrid" }, h("thead", {}, h("tr", {}, ["What", "Cost $", "Life", "Placed in service", "Bonus %", "Estimate*", ""].map((c) => h("th", {}, c)))), schRows)),
+      h("p", { class: "note" }, "One row per line of the filed schedule, each with its own date. When there are rows here they replace the land share, study percentages and dates above, so bonus depreciation taken in an earlier year isn't taken again. The method applies to 5, 7 and 15-year lines; 27.5 and 39 years are always straight-line, mid-month."),
+      h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "grid dgrid" }, h("thead", {}, h("tr", {}, ["What", "Cost $", "Life", "Placed in service", "Bonus %", "Method", "Estimate*", ""].map((c) => h("th", {}, c)))), schRows)),
       h("div", { class: "toolbar" }, h("button", { class: "link-button dark", type: "button", onclick: () => schRows.append(schRow({})) }, "+ Add a line")),
       h("div", { class: "tax-form" }, field("Land $", schLand, "Not depreciated; counts in the basis when the building is sold")));
     const homeFrom = dateIn((pi.home || {}).deductFrom);
@@ -701,7 +702,7 @@
       { label: "Mortgage interest (rental)", num: 1, get: (r) => usd(-r.rentalInterest), raw: () => -1 }, { label: "Depreciation", num: 1, get: (r) => usd(-r.dep.federal), raw: () => -1 },
       { label: "Net", num: 1, get: (r) => h("strong", {}, usd(r.net)), raw: (r) => r.net }, { label: "Interest to Form 4952", num: 1, get: (r) => (r.investInterest ? usd(r.investInterest) : "—") }, { label: "Rent from", get: (r) => r.src }, { label: "Loan used", get: (r) => r.loanSrc },
     ], X.rentals));
-    X.rentals.forEach((r) => { if (r.dep.bonus || r.dep.costSeg || Math.abs(r.dep.illinois - r.dep.federal) > 1 || r.depNotes.length) s.append(h("p", { class: "note" }, `${r.name}: straight-line ${usd(r.dep.straightLine)}, cost-segregated MACRS ${usd(r.dep.costSeg)}, bonus ${usd(r.dep.bonus)}. Illinois allows ${usd(r.dep.illinois)}.${r.depNotes.length ? " " + r.depNotes.join(" ") : ""}`)); });
+    X.rentals.forEach((r) => { if (r.dep.bonus || r.dep.costSeg || Math.abs(r.dep.illinois - r.dep.federal) > 1 || r.depNotes.length) s.append(h("p", { class: "note" }, `${r.name}: straight-line ${usd(r.dep.straightLine)}, cost-segregated MACRS ${usd(r.dep.costSeg)}, bonus ${usd(r.dep.bonus)}${r.dep.amort ? `, loan and closing costs ${usd(r.dep.amort)}` : ""}. Illinois allows ${usd(r.dep.illinois)}.${r.depNotes.length ? " " + r.depNotes.join(" ") : ""}`)); });
     const PA = X.passive;
     lines("Passive activity limits (Form 8582)", PA.nonpassive ? [line("Rentals treated as non-passive (real estate professional)", PA.allowed)] : [
       line("Net rental result", PA.net), line("Suspended losses carried in", -PA.priorCF), PA.allowance != null ? line("Rental loss allowance after phase-out", PA.allowance, null, "($25,000 less half of MAGI over $100,000)") : null,

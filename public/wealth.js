@@ -148,8 +148,8 @@
     // depreciation
     const life = b.propertyType === "commercial" || b.propertyType === "mixed" ? 39 : 27.5;
     // The filed depreciation schedule (Inputs page) when there is one: only what is still being written off counts.
-    const Sch = b.depSchedule || [], left = Sch.filter((a) => a.life >= 27.5 || (a.placedInService && +t.slice(0, 4) < +a.placedInService.slice(0, 4) + a.life)).map((a) => ({ ...a, open: a.cost * (1 - (a.bonusPct || 0) / 100) }));
-    const basis = Sch.length ? sum(left, (a) => a.open) : b.purchasePrice > 0 ? b.purchasePrice * (1 - (b.landPct ?? 20) / 100) + (b.improvements || 0) : 0;
+    const Sch = b.depSchedule || [], left = Sch.filter((a) => a.life >= 27.5 || (a.placedInService && +t.slice(0, 4) < +a.placedInService.slice(0, 4) + a.life)).map((a) => ({ ...a, open: a.method === "full" ? 0 : a.cost * (1 - (a.bonusPct || 0) / 100) }));
+    const basis = Sch.length ? sum(left.filter((a) => a.method !== "amort"), (a) => a.open) : b.purchasePrice > 0 ? b.purchasePrice * (1 - (b.landPct ?? 20) / 100) + (b.improvements || 0) : 0;
     const pis = (Sch.length && Sch.filter((a) => a.life >= 27.5).map((a) => a.placedInService).filter(Boolean).sort()[0]) || b.placedInService || b.purchaseDate || null;
     const depAnnual = Sch.length ? sum(left, (a) => a.open / a.life) : basis ? basis / life : 0;
     const depEnd = pis ? addMonths(pis, Math.round(life * 12)) : null;
