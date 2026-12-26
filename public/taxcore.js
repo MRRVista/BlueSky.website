@@ -11,6 +11,31 @@ export const MACRS = {
   15: [5, 9.5, 8.55, 7.7, 6.93, 6.23, 5.9, 5.9, 5.91, 5.9, 5.91, 5.9, 5.91, 5.9, 5.91, 2.95],
 };
 
+// How a line of a filed schedule is written off, when it isn't the half-year table above ("Conv/Meth" on the CPA's asset report).
+//   mq     mid-quarter, declining balance (200% for 5 and 7 year, 150% for 15 year)
+//   mqsl   mid-quarter, straight-line
+//   amort  monthly amortization from the month it starts (loan and closing costs); a yearly deduction, not part of the building
+//   full   expensed in full in the first year, federal and Illinois alike
+export const SCHEDULE_METHODS = ["", "mq", "mqsl", "amort", "full"];
+// Share of the cost (0 to 1) written off in year k, counting the year placed in service as 0, before any bonus.
+function yearShare(a, k) {
+  if (k < 0) return 0;
+  const month = a.placedInService ? +a.placedInService.slice(5, 7) : 1;
+  if (a.method === "full") return k === 0 ? 1 : 0;
+  if (a.method === "amort") { const n = a.life * 12, before = k === 0 ? 0 : 13 - month + 12 * (k - 1); return Math.max(0, Math.min(k === 0 ? 13 - month : 12, n - before)) / n; }
+  if (a.method === "mq" || a.method === "mqsl") {
+    const first = 1 - (Math.ceil(month / 3) - 0.5) / 4, rate = a.method === "mq" ? (a.life === 15 ? 1.5 : 2) / a.life : 0;
+    let left = 1, share = 0;
+    for (let i = 0; i <= k; i++) {
+      const yearsLeft = a.life - (i ? first + i - 1 : 0);
+      share = yearsLeft <= 0 ? 0 : Math.min(left, i ? Math.max(left * rate, left / Math.max(1, yearsLeft)) : Math.max(rate, 1 / a.life) * first);
+      left -= share;
+    }
+    return share;
+  }
+  return (MACRS[a.life][k] || 0) / 100;
+}
+
 /* ---------- depreciation for one building in one year ---------- */
 // Building basis = cost basis × (1 − land share). Cost-segregated 5/7/15-year property uses MACRS half-year
 // tables plus bonus in the year the study's property is placed in service; the rest is straight-line
@@ -23,19 +48,20 @@ function straightLineYear(basis, life, pis, year) {
   return Math.max(0, Math.min(1, year === pisY ? first : 1, life - (year === pisY ? 0 : first + (year - pisY - 1)))) * (basis / life);
 }
 export function depreciation(dep, year, P) {
-  const out = { federal: 0, illinois: 0, straightLine: 0, costSeg: 0, bonus: 0, notes: [] };
+  const out = { federal: 0, illinois: 0, straightLine: 0, costSeg: 0, bonus: 0, amort: 0, notes: [] };
   if (dep && dep.schedule && dep.schedule.length) {
     // The filed schedule: each asset on its own date, so a write-off already taken isn't taken again.
     for (const a of dep.schedule) {
+      const k = a.placedInService ? year - +a.placedInService.slice(0, 4) : 0;
+      if (a.method === "amort") { const x = a.placedInService ? a.cost * yearShare(a, k) : a.cost / a.life; out.amort += x; out.illinois += x; continue; }
       if (a.life >= 27.5) { const sl = straightLineYear(a.cost, a.life, a.placedInService, year); out.straightLine += sl; out.illinois += sl; continue; }
-      const k = a.placedInService ? year - +a.placedInService.slice(0, 4) : 0, tbl = MACRS[a.life];
-      if (k < 0 || k >= tbl.length) continue;
-      const bonus = a.cost * a.bonusPct / 100;
+      if (k < 0) continue;
+      const bonus = a.method === "full" ? 0 : a.cost * a.bonusPct / 100, share = yearShare(a, k);
       if (k === 0) out.bonus += bonus;
-      out.costSeg += (a.cost - bonus) * tbl[k] / 100;
-      out.illinois += a.cost * tbl[k] / 100;
+      out.costSeg += (a.cost - bonus) * share;
+      out.illinois += a.cost * share;
     }
-    out.federal = out.straightLine + out.costSeg + out.bonus;
+    out.federal = out.straightLine + out.costSeg + out.bonus + out.amort;
     if (dep.schedule.some((a) => a.estimated)) out.notes.push("Some lines of the depreciation schedule are estimates (*).");
     return out;
   }
@@ -75,7 +101,7 @@ export function depreciation(dep, year, P) {
 
 // What the building cost in all, its depreciable part, and the first date anything went into service.
 export function basisOf(dep = {}) {
-  const S = dep.schedule || [];
+  const S = (dep.schedule || []).filter((a) => a.method !== "amort"); // loan and closing costs being amortized aren't part of the building
   if (!S.length) return { cost: dep.costBasis || 0, depreciable: (dep.costBasis || 0) * (1 - (dep.landPct ?? 20) / 100), from: dep.placedInService || null };
   const depreciable = sum(S, (a) => a.cost), dates = S.map((a) => a.placedInService).filter(Boolean).sort();
   return { cost: depreciable + (dep.land ?? (dep.costBasis || 0) * (dep.landPct ?? 20) / 100), depreciable, from: dates.length === S.length ? dates[0] : null };
