@@ -14,17 +14,18 @@ export const MACRS = {
 // How a line of a filed schedule is written off, when it isn't the half-year table above ("Conv/Meth" on the CPA's asset report).
 //   mq     mid-quarter, declining balance (200% for 5 and 7 year, 150% for 15 year)
 //   mqsl   mid-quarter, straight-line
+//   hysl   half-year, straight-line
 //   amort  monthly amortization from the month it starts (loan and closing costs); a yearly deduction, not part of the building
 //   full   expensed in full in the first year, federal and Illinois alike
-export const SCHEDULE_METHODS = ["", "mq", "mqsl", "amort", "full"];
+export const SCHEDULE_METHODS = ["", "mq", "mqsl", "hysl", "amort", "full"];
 // Share of the cost (0 to 1) written off in year k, counting the year placed in service as 0, before any bonus.
 function yearShare(a, k) {
   if (k < 0) return 0;
   const month = a.placedInService ? +a.placedInService.slice(5, 7) : 1;
   if (a.method === "full") return k === 0 ? 1 : 0;
   if (a.method === "amort") { const n = a.life * 12, before = k === 0 ? 0 : 13 - month + 12 * (k - 1); return Math.max(0, Math.min(k === 0 ? 13 - month : 12, n - before)) / n; }
-  if (a.method === "mq" || a.method === "mqsl") {
-    const first = 1 - (Math.ceil(month / 3) - 0.5) / 4, rate = a.method === "mq" ? (a.life === 15 ? 1.5 : 2) / a.life : 0;
+  if (a.method === "mq" || a.method === "mqsl" || a.method === "hysl") {
+    const first = a.method === "hysl" ? 0.5 : 1 - (Math.ceil(month / 3) - 0.5) / 4, rate = a.method === "mq" ? (a.life === 15 ? 1.5 : 2) / a.life : 0;
     let left = 1, share = 0;
     for (let i = 0; i <= k; i++) {
       const yearsLeft = a.life - (i ? first + i - 1 : 0);
@@ -47,24 +48,36 @@ function straightLineYear(basis, life, pis, year) {
   if (year < pisY) return 0;
   return Math.max(0, Math.min(1, year === pisY ? first : 1, life - (year === pisY ? 0 : first + (year - pisY - 1)))) * (basis / life);
 }
-export function depreciation(dep, year, P) {
+function scheduleYear(lines, year) {
   const out = { federal: 0, illinois: 0, straightLine: 0, costSeg: 0, bonus: 0, amort: 0, notes: [] };
-  if (dep && dep.schedule && dep.schedule.length) {
-    // The filed schedule: each asset on its own date, so a write-off already taken isn't taken again.
-    for (const a of dep.schedule) {
-      const k = a.placedInService ? year - +a.placedInService.slice(0, 4) : 0;
-      if (a.method === "amort") { const x = a.placedInService ? a.cost * yearShare(a, k) : a.cost / a.life; out.amort += x; out.illinois += x; continue; }
-      if (a.life >= 27.5) { const sl = straightLineYear(a.cost, a.life, a.placedInService, year); out.straightLine += sl; out.illinois += sl; continue; }
-      if (k < 0) continue;
-      const bonus = a.method === "full" ? 0 : a.cost * a.bonusPct / 100, share = yearShare(a, k);
-      if (k === 0) out.bonus += bonus;
-      out.costSeg += (a.cost - bonus) * share;
-      out.illinois += a.cost * share;
-    }
-    out.federal = out.straightLine + out.costSeg + out.bonus + out.amort;
-    if (dep.schedule.some((a) => a.estimated)) out.notes.push("Some lines of the depreciation schedule are estimates (*).");
-    return out;
+  // The filed schedule: each asset on its own date, so a write-off already taken isn't taken again.
+  for (const a of lines) {
+    const k = a.placedInService ? year - +a.placedInService.slice(0, 4) : 0;
+    if (a.method === "amort") { const x = a.placedInService ? a.cost * yearShare(a, k) : a.cost / a.life; out.amort += x; out.illinois += x; continue; }
+    if (a.life >= 27.5) { const sl = straightLineYear(a.cost, a.life, a.placedInService, year); out.straightLine += sl; out.illinois += sl; continue; }
+    if (k < 0) continue;
+    const bonus = a.method === "full" ? 0 : a.cost * a.bonusPct / 100, share = yearShare(a, k);
+    if (k === 0) out.bonus += bonus;
+    out.costSeg += (a.cost - bonus) * share;
+    out.illinois += a.cost * share;
   }
+  out.federal = out.straightLine + out.costSeg + out.bonus + out.amort;
+  if (lines.some((a) => a.estimated)) out.notes.push("Some lines of the depreciation schedule are estimates (*).");
+  return out;
+}
+// Tenant improvements are lines of the same schedule, marked improvement. One with no date isn't in use yet, so it doesn't
+// count. On a building with no filed schedule they come on top of its cost basis instead of replacing it.
+const inUse = (a) => !a.improvement || !!a.placedInService;
+export function depreciation(dep, year, P) {
+  const lines = ((dep && dep.schedule) || []).filter(inUse);
+  if (lines.length && lines.every((a) => a.improvement)) {
+    const base = depreciation({ ...dep, schedule: [] }, year, P), added = scheduleYear(lines, year);
+    for (const k of ["federal", "illinois", "straightLine", "costSeg", "bonus", "amort"]) base[k] += added[k];
+    base.notes.push(...added.notes);
+    return base;
+  }
+  if (lines.length) return scheduleYear(lines, year);
+  const out = { federal: 0, illinois: 0, straightLine: 0, costSeg: 0, bonus: 0, amort: 0, notes: [] };
   if (!dep || !(dep.costBasis > 0)) { out.notes.push("No cost basis entered"); return out; }
   const bldg = dep.costBasis * (1 - (dep.landPct ?? 20) / 100);
   const cs = dep.costSeg || {};
@@ -101,7 +114,8 @@ export function depreciation(dep, year, P) {
 
 // What the building cost in all, its depreciable part, and the first date anything went into service.
 export function basisOf(dep = {}) {
-  const S = (dep.schedule || []).filter((a) => a.method !== "amort"); // loan and closing costs being amortized aren't part of the building
+  const S = (dep.schedule || []).filter((a) => a.method !== "amort" && inUse(a)); // loan and closing costs being amortized aren't part of the building
+  if (S.length && S.every((a) => a.improvement)) { const b = basisOf({ ...dep, schedule: [] }), add = sum(S, (a) => a.cost); return { cost: b.cost + add, depreciable: b.depreciable + add, from: b.from }; }
   if (!S.length) return { cost: dep.costBasis || 0, depreciable: (dep.costBasis || 0) * (1 - (dep.landPct ?? 20) / 100), from: dep.placedInService || null };
   const depreciable = sum(S, (a) => a.cost), dates = S.map((a) => a.placedInService).filter(Boolean).sort();
   return { cost: depreciable + (dep.land ?? (dep.costBasis || 0) * (dep.landPct ?? 20) / 100), depreciable, from: dates.length === S.length ? dates[0] : null };
@@ -129,21 +143,24 @@ export function householdTax(P, T, y) {
   const ordinaryBase = nonQual + subst + interestInc + stGainOrdinary + (T.otherOrdinaryIncome || 0) + (T.iraDistributions || 0) - capLossDeduction;
   const magiNoRental = ordinaryBase + qualDiv + prefGain;
   /* ----- passive activity limits (Form 8582) ----- */
-  let rentalAllowed = rentalNet, suspended = 0, allowance = null;
+  // A real estate professional's rental loss is a business loss instead: only so much of it can offset other income in one
+  // year (section 461(l)), and the rest becomes a net operating loss for later years.
   const nonpassive = !!T.reps;
-  if (!nonpassive) {
-    const passiveTotal = rentalNet - (T.passiveLossCarryforward || 0);
-    if (passiveTotal >= 0) rentalAllowed = passiveTotal;
-    else {
-      allowance = T.activeParticipation ? clamp0(F.passive.allowance - 0.5 * clamp0(magiNoRental - F.passive.phaseStart)) : 0;
-      rentalAllowed = -Math.min(-passiveTotal, allowance);
-      suspended = -passiveTotal - Math.min(-passiveTotal, allowance);
-    }
-  }
+  const limitRental = (net, carried) => {
+    if (nonpassive) { const cap = F.excessBusinessLoss ? F.excessBusinessLoss[fs] : Infinity; return { allowed: Math.max(net, -cap), suspended: 0, allowance: null, excess: clamp0(-net - cap) }; }
+    const total = net - carried;
+    if (total >= 0) return { allowed: total, suspended: 0, allowance: null, excess: 0 };
+    const allowance = T.activeParticipation ? clamp0(F.passive.allowance - 0.5 * clamp0(magiNoRental - F.passive.phaseStart)) : 0;
+    const used = Math.min(-total, allowance);
+    return { allowed: used ? -used : 0, suspended: -total - used, allowance, excess: 0 };
+  };
+  const { allowed: rentalAllowed, suspended, allowance, excess: excessLoss } = limitRental(rentalNet, T.passiveLossCarryforward || 0);
   const agi = magiNoRental + rentalAllowed;
 
   /* ----- Illinois (computed first: it feeds the SALT deduction) ----- */
-  const ilAddback = IL.bonusAddback ? ilAdjust * (rentalNet < 0 && !nonpassive && rentalNet !== 0 ? Math.min(1, Math.abs(rentalAllowed / rentalNet)) : 1) : 0;
+  // The loss limits run again on Illinois's own depreciation: bonus that only sheltered rent federally is added back in full.
+  const ilRental = IL.bonusAddback ? limitRental(rentalNet + ilAdjust, T.passiveLossCarryforwardIL ?? T.passiveLossCarryforward ?? 0) : { allowed: rentalAllowed, suspended };
+  const ilAddback = ilRental.allowed - rentalAllowed;
   const ilBase = agi + ilAddback;
   const ilExempt = agi <= IL.exemptionIncomeLimit[fs] ? IL.exemption * (fs === "mfj" ? 2 : 1) : 0;
   const ilTax = clamp0(ilBase - ilExempt) * IL.rate / 100;
@@ -161,7 +178,9 @@ export function householdTax(P, T, y) {
   const itemizing = itemized > std;
 
   /* ----- QBI (Form 8995) ----- */
-  const tiBeforeQbi = clamp0(agi - deduction);
+  const beforeNol = clamp0(agi - deduction), nolUsed = Math.min(T.nolCarryforward || 0, 0.8 * beforeNol); // net operating losses offset up to 80%
+  const nolCF = (T.nolCarryforward || 0) - nolUsed + excessLoss + (nonpassive ? Math.min(clamp0(-agi), clamp0(-rentalAllowed)) : 0);
+  const tiBeforeQbi = beforeNol - nolUsed;
   let qbi = 0;
   const qbiBase = rentalAllowed - (T.qbiLossCarryforward || 0); // losses from earlier years come off first
   const qbiLossCF = clamp0(-(T.rentalQbi ? qbiBase : -(T.qbiLossCarryforward || 0)));
@@ -195,5 +214,5 @@ export function householdTax(P, T, y) {
   const margPref = ordTaxable + pref > t1 ? 20 : ordTaxable + pref > t0 ? 15 : 0;
   const overNiit = T.niit && agi > F.niit.threshold[fs];
 
-  return { ordinaryBase, magiNoRental, rentalAllowed, suspended, allowance, nonpassive, agi, ilAddback, ilBase, ilExempt, ilTax, invInterestTotal, nii4952, invInterestDed, invInterestCF, saltCap, salt, itemized, std, deduction, itemizing, qbi, qbiLossCF, taxable, pref, ordTaxable, ordTax, in0, in15, in20, prefTax, fedIncomeTax, nii, niitBase, niit, total, margOrd, margPref, overNiit };
+  return { ordinaryBase, magiNoRental, rentalAllowed, suspended, allowance, nonpassive, excessLoss, nolUsed, nolCF, suspendedIL: ilRental.suspended, agi, ilAddback, ilBase, ilExempt, ilTax, invInterestTotal, nii4952, invInterestDed, invInterestCF, saltCap, salt, itemized, std, deduction, itemizing, qbi, qbiLossCF, taxable, pref, ordTaxable, ordTax, in0, in15, in20, prefTax, fedIncomeTax, nii, niitBase, niit, total, margOrd, margPref, overNiit };
 }
