@@ -148,13 +148,16 @@
     // depreciation
     const life = b.propertyType === "commercial" || b.propertyType === "mixed" ? 39 : 27.5;
     // The filed depreciation schedule (Inputs page) when there is one: only what is still being written off counts.
-    const Sch = b.depSchedule || [], left = Sch.filter((a) => a.life >= 27.5 || (a.placedInService && +t.slice(0, 4) < +a.placedInService.slice(0, 4) + a.life)).map((a) => ({ ...a, open: a.method === "full" ? 0 : a.cost * (1 - (a.bonusPct || 0) / 100) }));
-    const basis = Sch.length ? sum(left.filter((a) => a.method !== "amort"), (a) => a.open) : b.purchasePrice > 0 ? b.purchasePrice * (1 - (b.landPct ?? 20) / 100) + (b.improvements || 0) : 0;
+    // Tenant improvements with no ready date don't count yet; on a building with no filed schedule they add to its cost basis.
+    const base0 = b.purchasePrice > 0 ? b.purchasePrice * (1 - (b.landPct ?? 20) / 100) + (b.improvements || 0) : 0;
+    const Sch = (b.depSchedule || []).filter((a) => !a.improvement || a.placedInService), onTop = Sch.length > 0 && Sch.every((a) => a.improvement);
+    const left = Sch.filter((a) => a.life >= 27.5 || (a.placedInService && +t.slice(0, 4) < +a.placedInService.slice(0, 4) + a.life)).map((a) => ({ ...a, open: a.method === "full" ? 0 : a.cost * (1 - (a.bonusPct || 0) / 100) }));
+    const basis = Sch.length ? sum(left.filter((a) => a.method !== "amort"), (a) => a.open) + (onTop ? base0 : 0) : base0;
     const pis = (Sch.length && Sch.filter((a) => a.life >= 27.5).map((a) => a.placedInService).filter(Boolean).sort()[0]) || b.placedInService || b.purchaseDate || null;
-    const depAnnual = Sch.length ? sum(left, (a) => a.open / a.life) : basis ? basis / life : 0;
+    const depAnnual = Sch.length ? sum(left, (a) => a.open / a.life) + (onTop ? base0 / life : 0) : basis ? basis / life : 0;
     const depEnd = pis ? addMonths(pis, Math.round(life * 12)) : null;
     return { id, name: p.name, p, b, src, bank, unconfirmed, rentMonths, potential, gross, opex, noi, cap, value, valueBasis, life, depBasis: basis, depAnnual, depStart: pis, depEnd,
-      landAssumed: !Sch.length && b.landPct == null && basis > 0, scheduled: Sch.length > 0, t12: { ...T12, rent: T12.rent + wait.rent, costs: T12.costs - (bank ? bank.ledgerCapital : 0) + wait.costs } };
+      landAssumed: (!Sch.length || onTop) && b.landPct == null && basis > 0, scheduled: Sch.length > 0, t12: { ...T12, rent: T12.rent + wait.rent, costs: T12.costs - (bank ? bank.ledgerCapital : 0) + wait.costs } };
   }
 
   /* ---------- debts ---------- */
@@ -411,10 +414,14 @@
     function taxes(rows) {
       const years = [...new Set(rows.map((r) => r.year))];
       const byYear = {};
+      let carriedIn = null;
       const P0 = TX ? TX.inputs.tax : {};
-      let cf = { passive: P0.passiveLossCarryforward || 0, inv: P0.investmentInterestCarryforward || 0, qbi: P0.qbiLossCarryforward || 0, cap: (P0.stLossCarryforward || 0) + (P0.ltLossCarryforward || 0) };
-      years.forEach((y) => {
-        const rs = rows.filter((r) => r.year === y), up = 12 / rs.length;
+      let cf = { passive: P0.passiveLossCarryforward || 0, inv: P0.investmentInterestCarryforward || 0, qbi: P0.qbiLossCarryforward || 0, nol: P0.nolCarryforward || 0, ilPassive: P0.passiveLossCarryforward || 0, cap: (P0.stLossCarryforward || 0) + (P0.ltLossCarryforward || 0) };
+      // The carryforwards on the Inputs page go into the profile's year. A forecast that starts the January after first works out what
+      // that year leaves behind (a large write-off's unused loss), on its own depreciation and the first forecast year's rent.
+      const before = TX && months[0].slice(5) === "01" && String(+years[0] - 1) === String(P0.year || TX.params.year) ? String(+years[0] - 1) : null;
+      (before ? [before, ...years] : years).forEach((y) => {
+        const rs = rows.filter((r) => r.year === (y === before ? years[0] : y)), up = 12 / rs.length;
         const port = sum(rs, (r) => r.portIncome), mInt = sum(rs, (r) => r.marginInterest), cust = sum(rs, (r) => r.customTaxable);
         const perProp = flowProps.map((pv) => {
           const e = rs.map((r) => r.ent[pv.id] || {}), own = (((TX && TX.inputs.properties[pv.id]) || {}).depreciation) || {};
@@ -429,11 +436,14 @@
         if (!TX) return;
         const roc = port * (P0.rocPct || 0) / 100, qual = (port - roc) * (P0.cashDivQualifiedPct || 0) / 100, nonQual = port - roc - qual;
         const homeTax = sum(homes.filter((x) => on(x.id)), (x) => ((((TX.inputs.properties[x.id] || {}).expenses) || {}).propertyTax || 0)), capLoss = Math.min(F.capitalLossLimit, cf.cap);
-        const T = { ...P0, passiveLossCarryforward: cf.passive * up, investmentInterestCarryforward: cf.inv * up, qbiLossCarryforward: cf.qbi * up };
+        const T = { ...P0, passiveLossCarryforward: cf.passive * up, investmentInterestCarryforward: cf.inv * up, qbiLossCarryforward: cf.qbi * up, nolCarryforward: cf.nol * up, passiveLossCarryforwardIL: cf.ilPassive * up };
         const X = ctx.taxcore.householdTax(TX.params, { ...T, otherOrdinaryIncome: (P0.otherOrdinaryIncome || 0) + cust * up }, { nonQual: nonQual * up, qualDiv: qual * up + (P0.otherQualifiedDividends || 0), capLossDeduction: capLoss, marginInterest: mInt * up,
           rentalNet: rentalNet * up, ilAdjust: sum(perProp, (x) => x.ilAdjust) * up, ubia: sum(perProp, (x) => x.ubia), rentalInvestInterest: traced * up, homeTax, homeInterest: sum(rs, (r) => r.homeInterest) * up });
-        const base = ctx.taxcore.householdTax(TX.params, { ...P0, passiveLossCarryforward: 0, investmentInterestCarryforward: 0, qbiLossCarryforward: 0 }, { qualDiv: P0.otherQualifiedDividends || 0 });
-        cf = { passive: X.suspended / up, inv: X.invInterestCF / up, qbi: X.qbiLossCF / up, cap: cf.cap - capLoss };
+        const base = ctx.taxcore.householdTax(TX.params, { ...P0, passiveLossCarryforward: 0, investmentInterestCarryforward: 0, qbiLossCarryforward: 0, nolCarryforward: 0 }, { qualDiv: P0.otherQualifiedDividends || 0 });
+        // In a part year a loss that grows is the whole year's (one write-off), while one being used up shrinks by this part only.
+        const left = (had, now) => (now > had * up ? had + now - had * up : now / up);
+        cf = { passive: left(cf.passive, X.suspended), inv: X.invInterestCF / up, qbi: left(cf.qbi, X.qbiLossCF), nol: left(cf.nol, X.nolCF), ilPassive: left(cf.ilPassive, X.suspendedIL), cap: y === before ? cf.cap : cf.cap - capLoss };
+        if (y === before) { delete byYear[y]; carriedIn = { year: y, loss: cf.passive + cf.nol }; return; }
         const part = (k) => (X[k] - base[k]) / up;
         Object.assign(Y, { taxable: X.taxable / up, deduction: X.deduction / up, itemizing: X.itemizing, qbi: X.qbi / up, invDed: X.invInterestDed / up, fed: part("fedIncomeTax"), niit: part("niit"), il: part("ilTax"), total: Math.max(part("total"), 0),
           agi: X.agi / up, marg: X.margOrd, passiveCF: cf.passive, invCF: cf.inv, qbiCF: cf.qbi, nonpassive: X.nonpassive });
@@ -452,7 +462,7 @@
           due.forEach((m) => { byMonth[months.indexOf(m)] += T / due.length; });
         });
       } else rows.forEach((r, k) => { byMonth[k] = byYear[r.year].total / byYear[r.year].months; });
-      return { byYear, byMonth };
+      return { byYear, byMonth, carriedIn };
     }
 
     let rows = run(null);
@@ -856,6 +866,7 @@
       if (!T0.rentalQbi) tn.push("The 20% rental income (QBI) deduction is off on the Inputs page.");
       else if (any((t) => t.qbiCF)) tn.push(`No 20% rental income (QBI) deduction until the QBI losses carried in from earlier years are used up.`);
       if (any((t) => t.traced)) tn.push(`${usd(sum(TY, (t) => t.traced))} of mortgage interest is traced to the portfolio, so it comes off investment income instead of rent. ${usd(sum(TY, (t) => t.invDed))} of it can be used against these distributions; ${usd(TY[TY.length - 1].invCF)} carries forward.`);
+      if (M.tax.carriedIn && M.tax.carriedIn.loss > 0) tn.push(`${usd(M.tax.carriedIn.loss)}* of unused ${M.tax.carriedIn.year} rental losses is carried in, estimated from ${M.tax.carriedIn.year}'s write-offs and this forecast's rent. Once the ${M.tax.carriedIn.year} return is filed, enter the filed carryforward on the Inputs page and change the tax year there.`);
       if (any((t) => t.passiveCF)) tn.push(`${usd(TY[TY.length - 1].passiveCF)} of rental losses carries forward at the end.`);
       tn.push("Capital gains and losses aren't in this forecast; the Tax Plan has them.");
     }

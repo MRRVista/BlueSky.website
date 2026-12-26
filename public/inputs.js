@@ -304,7 +304,7 @@
   /* ----- properties ----- */
   // A building's tax basis as the Tax Plan reads it: typed here, else from the building's own record.
   function depOf(I, D, pid) {
-    const b = D.properties[pid].building || {}, d = (I.properties[pid] || {}).depreciation || {}, sch = d.schedule || [];
+    const b = D.properties[pid].building || {}, d = (I.properties[pid] || {}).depreciation || {}, all = d.schedule || [], sch = all.some((a) => !a.improvement) ? all.filter((a) => !a.improvement || a.placedInService) : []; // improvements alone sit on top of the cost basis
     const costBasis = d.costBasis || (b.purchasePrice > 0 ? b.purchasePrice + (b.improvements || 0) : 0), dates = sch.map((a) => a.placedInService);
     const landTyped = d.land != null || (sch.length > 0 && costBasis > 0);
     return sch.length ? { schedule: true, lines: sch.length, est: sch.some((a) => a.estimated), cost: sum(sch, (a) => a.cost) + (d.land ?? costBasis * (d.landPct ?? 20) / 100), from: dates.every(Boolean) ? dates.slice().sort()[0] : null, landKnown: landTyped, landPct: d.landPct ?? 20 }
@@ -431,7 +431,7 @@
         expenses: Object.fromEntries(Object.entries(ex).map(([k, i]) => [k, i.value])),
         depreciation: { costBasis: dep.basis.value, landPct: dep.land.value, placedInService: dep.pis.value, life: dep.life.value, priorDepreciation: dep.prior.value,
           costSeg: { done: dep.csDone.i.checked, year: dep.csYear.value, pct5: dep.p5.value, pct7: dep.p7.value, pct15: dep.p15.value, bonusPct: dep.bonus.value },
-          schedule: [...schRows.children].map((tr) => tr._get()), land: schLand.value },
+          schedule: [...schRows.children, ...tiRows.children].map((tr) => tr._get()), land: schLand.value },
         home: { deductFrom: homeFrom.value },
         interestInvestmentPct: invPct.value, sale: { price: sale.price.value, sellingCostPct: sale.cost.value, exchange1031: sale.x.i.checked } };
     }
@@ -463,12 +463,24 @@
     const schRows = h("tbody"), schLand = numIn(d0.land, "1000");
     const schRow = (a) => {
       const f = { label: txtIn(a.label), cost: numIn(a.cost, "1"), life: sel([[5, "5 years"], [7, "7 years"], [15, "15 years"], [27.5, "27.5 years"], [39, "39 years"]], a.life || 39), placedInService: dateIn(a.placedInService), bonusPct: numIn(a.bonusPct ?? 0, "1"),
-        method: sel([["", "Half-year table"], ["mq", "Mid-quarter"], ["mqsl", "Mid-quarter, straight-line"], ["amort", "Monthly (loan or closing costs)"], ["full", "Expensed in year one"]], a.method || "") }, est = h("input", { type: "checkbox", checked: !!a.estimated });
+        method: sel([["", "Half-year table"], ["mq", "Mid-quarter"], ["mqsl", "Mid-quarter, straight-line"], ["hysl", "Half-year, straight-line"], ["amort", "Monthly (loan or closing costs)"], ["full", "Expensed in year one"]], a.method || "") }, est = h("input", { type: "checkbox", checked: !!a.estimated });
       const tr = h("tr", {}, Object.values(f).map((i) => h("td", {}, i)), h("td", { style: "text-align:center" }, est), h("td", {}, h("button", { class: "link-button danger", type: "button", onclick: () => tr.remove() }, "×")));
       tr._get = () => ({ ...Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value])), estimated: est.checked });
       return tr;
     };
-    (d0.schedule || []).forEach((a) => schRows.append(schRow(a)));
+    (d0.schedule || []).filter((a) => !a.improvement).forEach((a) => schRows.append(schRow(a)));
+    const tiRows = h("tbody");
+    const tiRow = (a) => {
+      const f = { label: txtIn(a.label), cost: numIn(a.cost, "1000"), placedInService: dateIn(a.placedInService), bonusPct: numIn(a.bonusPct ?? 100, "1") }, est = h("input", { type: "checkbox", checked: !!a.estimated });
+      const tr = h("tr", {}, Object.values(f).map((i) => h("td", {}, i)), h("td", { style: "text-align:center" }, est), h("td", {}, h("button", { class: "link-button danger", type: "button", onclick: () => tr.remove() }, "×")));
+      tr._get = () => ({ ...Object.fromEntries(Object.entries(f).map(([k, i]) => [k, i.value])), estimated: est.checked, improvement: true });
+      return tr;
+    };
+    (d0.schedule || []).filter((a) => a.improvement).forEach((a) => tiRows.append(tiRow(a)));
+    rentOnly.append(h("h4", { class: "inc-head" }, "Tenant improvements"),
+      h("p", { class: "note" }, "Interior work the owner paid for, one row per project. It's written off starting the year the space is ready to use, not when it's paid for. The first-year write-off is 100% for work that qualifies; Illinois spreads it over 15 years. Leave the date blank until the space is ready and the row won't count. Don't also enter it in the schedule below or in the cost basis."),
+      h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "grid dgrid" }, h("thead", {}, h("tr", {}, ["Tenant or project", "Cost $", "Ready to use", "First-year write-off %", "Estimate*", ""].map((c) => h("th", {}, c)))), tiRows)),
+      h("div", { class: "toolbar" }, h("button", { class: "link-button dark", type: "button", onclick: () => tiRows.append(tiRow({})) }, "+ Add improvements")));
     rentOnly.append(h("h4", { class: "inc-head" }, "Depreciation schedule from the tax return (optional)"),
       h("p", { class: "note" }, "One row per line of the filed schedule, each with its own date. When there are rows here they replace the land share, study percentages and dates above, so bonus depreciation taken in an earlier year isn't taken again. The method applies to 5, 7 and 15-year lines; 27.5 and 39 years are always straight-line, mid-month."),
       h("div", { class: "sheet-scroll", tabindex: "0" }, h("table", { class: "grid dgrid" }, h("thead", {}, h("tr", {}, ["What", "Cost $", "Life", "Placed in service", "Bonus %", "Method", "Estimate*", ""].map((c) => h("th", {}, c)))), schRows)),
@@ -568,7 +580,7 @@
       c("reps", "Jen qualifies as a real estate professional (750+ hours, material participation)"), c("activeParticipation", "Active participation (for the $25,000 allowance)"),
       c("rentalQbi", "Rentals qualify for the 20% QBI deduction (trade or business / 250-hour safe harbor)")));
     wrap.append(h("h4", { class: "inc-head" }, "Carryforwards from last year"), h("div", { class: "tax-form" },
-      n("stLossCarryforward", "Short-term capital loss $", "1"), n("ltLossCarryforward", "Long-term capital loss $", "1"), n("passiveLossCarryforward", "Suspended passive losses $", "1"), n("investmentInterestCarryforward", "Investment interest $", "1"), n("qbiLossCarryforward", "QBI loss $", "1")));
+      n("stLossCarryforward", "Short-term capital loss $", "1"), n("ltLossCarryforward", "Long-term capital loss $", "1"), n("passiveLossCarryforward", "Suspended passive losses $", "1"), n("investmentInterestCarryforward", "Investment interest $", "1"), n("qbiLossCarryforward", "QBI loss $", "1", "Only reduces the 20% QBI deduction, not income"), n("nolCarryforward", "Net operating loss $", "1", "Offsets up to 80% of federal taxable income")));
     wrap.append(h("h4", { class: "inc-head" }, "Quick marginal rates (other tabs)"), h("div", { class: "tax-form" },
       n("marginalOrdinary", "Federal ordinary %", "0.1", X ? `The Tax Plan works out ${X.marginal.ordinary}%` : null), n("marginalQualified", "Federal qualified / long-term %", "0.1", X ? `The Tax Plan works out ${X.marginal.preferential}%` : null), n("stateRate", "Illinois %", "0.01")));
     if (X && (X.marginal.ordinary !== t.marginalOrdinary || X.marginal.preferential !== t.marginalQualified)) wrap.append(h("div", { class: "toolbar" }, link("Fill in the Tax Plan's rates", (e) => { F.marginalOrdinary.value = X.marginal.ordinary; F.marginalQualified.value = X.marginal.preferential; e.target.replaceWith(h("span", { class: "note inline" }, "Filled in. Press Save taxes to keep them.")); }), h("span", { class: "note inline" }, "The other tabs use the quick rates above, which differ from the Tax Plan's.")));
@@ -704,7 +716,7 @@
     ], X.rentals));
     X.rentals.forEach((r) => { if (r.dep.bonus || r.dep.costSeg || Math.abs(r.dep.illinois - r.dep.federal) > 1 || r.depNotes.length) s.append(h("p", { class: "note" }, `${r.name}: straight-line ${usd(r.dep.straightLine)}, cost-segregated MACRS ${usd(r.dep.costSeg)}, bonus ${usd(r.dep.bonus)}${r.dep.amort ? `, loan and closing costs ${usd(r.dep.amort)}` : ""}. Illinois allows ${usd(r.dep.illinois)}.${r.depNotes.length ? " " + r.depNotes.join(" ") : ""}`)); });
     const PA = X.passive;
-    lines("Passive activity limits (Form 8582)", PA.nonpassive ? [line("Rentals treated as non-passive (real estate professional)", PA.allowed)] : [
+    lines("Passive activity limits (Form 8582)", PA.nonpassive ? [line("Net rental result", PA.net), line("Rentals treated as non-passive (real estate professional)", PA.allowed), PA.excessLoss ? line("Over the yearly business loss limit, carried forward", PA.excessLoss, "total", "(becomes a net operating loss)") : null].filter(Boolean) : [
       line("Net rental result", PA.net), line("Suspended losses carried in", -PA.priorCF), PA.allowance != null ? line("Rental loss allowance after phase-out", PA.allowance, null, "($25,000 less half of MAGI over $100,000)") : null,
       line("Allowed this year", PA.allowed, "sum"), line("Suspended, carried forward", PA.suspended, "total", "(released when the building is sold)")].filter(Boolean),
       PA.nonpassive ? null : "Without real estate professional status, rental losses (including depreciation and cost segregation) only offset passive income. Above $150,000 of MAGI the $25,000 allowance is gone.");
@@ -712,14 +724,14 @@
     lines("Deductions", [
       line("State and local taxes", Dd.salt, null, `(${Dd.homeTax ? `Illinois ${usd(Dd.ilTax)} and home property tax ${usd(Dd.homeTax)}, ` : ""}capped at ${usd(Dd.saltCap)})`), ...X.homes.map((x) => line(`Home mortgage interest, ${x.name}`, x.interest, null, `(${usd(x.interestPaid)} paid${x.from && x.from.slice(0, 4) >= String(X.year) ? ` from ${fmtDate(x.from)}` : ""}${x.averageDebt > 750000 ? `, limited to $750,000 of a ${usd(x.averageDebt)} loan` : ""})`)), line("Investment interest (Form 4952)", Dd.investmentInterest, null, `(${usd(Dd.investmentInterestTotal)} paid, limited to ${usd(Dd.nii4952)} net investment income)`),
       line("Other itemized", Dd.other), line("Itemized total", Dd.itemized, "sum"), line("Standard deduction", Dd.standard), line(Dd.itemizing ? "Itemizing" : "Taking the standard deduction", Dd.used, "total"),
-      line("QBI deduction (Form 8995)", -X.qbi)]);
+      PA.nolUsed ? line("Net operating loss from earlier years", -PA.nolUsed) : null, line("QBI deduction (Form 8995)", -X.qbi)].filter(Boolean));
     const Fd = X.federal;
     lines("Federal tax", [line("Adjusted gross income", X.agi), line("Taxable income", X.taxable, "sum"), line("  taxed at ordinary rates", X.ordinaryTaxable), line("  taxed at long-term rates", X.preferential, null, `(0%: ${usd(Fd.at0)}, 15%: ${usd(Fd.at15)}, 20%: ${usd(Fd.at20)})`),
       line("Tax on ordinary income", Fd.ordinary), line("Tax on long-term gains / qualified dividends", Fd.preferential), line("Federal income tax", Fd.total, "sum"),
       line("Net investment income tax (Form 8960)", X.niit.tax, null, `(3.8% × ${usd(X.niit.base)})`), line("Federal total", Fd.total + X.niit.tax, "total")]);
     lines("Illinois (IL-1040)", [line("Federal AGI", X.agi), line("Bonus depreciation addback, net", X.illinois.addback), line("Exemption", -X.illinois.exemption), line("Illinois base income", X.illinois.base - X.illinois.exemption, "sum"), line("Illinois tax at 4.95%", X.illinois.tax, "total")]);
     const Cf = X.carryforwards;
-    lines(`Carried into ${X.year + 1}`, [line("Short-term capital loss", Cf.stLoss), line("Long-term capital loss", Cf.ltLoss), line("Suspended passive losses", Cf.passive), line("Investment interest", Cf.investmentInterest), Cf.qbiLoss ? line("QBI loss", Cf.qbiLoss) : null].filter(Boolean),
+    lines(`Carried into ${X.year + 1}`, [line("Short-term capital loss", Cf.stLoss), line("Long-term capital loss", Cf.ltLoss), line("Suspended passive losses", Cf.passive), line("Investment interest", Cf.investmentInterest), Cf.qbiLoss ? line("QBI loss", Cf.qbiLoss) : null, Cf.nol ? line("Net operating loss", Cf.nol) : null].filter(Boolean),
       "Enter these as next year's carryforwards on the Inputs page once the return is filed.");
     if (X.sales.length) {
       s.append(section("If a building were sold this year", "Gain = sale price − selling costs − adjusted basis. Cost-segregated property is recaptured at ordinary rates (§1245), straight-line depreciation at up to 25% (unrecaptured §1250), the rest at long-term rates (§1231); plus 3.8% NIIT and 4.95% Illinois. A sale also frees that building's suspended passive losses. A 1031 exchange defers all of it."));
