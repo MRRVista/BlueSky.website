@@ -80,6 +80,9 @@ Old links `#gains` and `#tax` open the merged Schwab Accounts and Income tabs. S
 - **Valuation** is a cap-rate calculator; "Search current cap rates" asks Claude with web search for broker surveys and comparable sales (needs `ANTHROPIC_API_KEY`) and saves the result per building in `data/caprates/`.
 - **Plaid** uses the Vistamark Plaid client id; set `PLAID_SECRET` (same as vistarandall), optionally `PLAID_ENV=sandbox`, and `PLAID_REDIRECT_URI=https://bluesky.website/home` (allow-listed in the Plaid dashboard) for OAuth banks such as Schwab. Access tokens are AES-GCM encrypted in `data/plaid.json`. Matt and Jen connect or remove accounts.
 
+## AI models
+Which model each AI feature uses is chosen on VistaRandall's [AI Models](https://vistarandall.app/admin/models) page, not here (`lib/brain-model.js`): `bluesky_ai` (AI Assistant), `bluesky_canvass`, `bluesky_caprates`, `bluesky_leases`.
+
 ## Plaid, transaction archive and feeds
 `lib/plaidcore.js`, `lib/plaidsync.js`, `lib/handlers/plaid.js`; stores `data/plaid.json` (encrypted tokens) and `data/archive/transactions.json`.
 - One **Connect an account** button: Transactions required, Investments and Liabilities wherever the institution supports them, 24 months of history. Connections made before this button carry one product and 90 days; **Reconnect for full access** relinks them, retires the old connection, moves every tag to the new account ids and folds the old history into the new (rows that arrive later under new ids are de-duplicated on each sync).
@@ -119,7 +122,7 @@ Old links `#gains` and `#tax` open the merged Schwab Accounts and Income tabs. S
 - **Canvass from the chat.** The `canvass_tab` tool uses the same builder as the Canvass page and can give a tab its own place in the top bar (`#canvass:<id>`).
 
 ## Canvass
-`public/canvass.js`, `/api/canvass` (`lib/handlers/canvass.js`, store `data/canvass.json`). Matt and Jen build their own tabs by describing them; the Vistamark AI (the same model and `ANTHROPIC_API_KEY` as the AI Assistant; `CANVASS_MODEL` overrides it) writes each one and saves it with a forced `save_canvas` tool call. Tabs are shared between the two sign-ins, up to 40.
+`public/canvass.js`, `/api/canvass` (`lib/handlers/canvass.js`, store `data/canvass.json`). Matt and Jen build their own tabs by describing them; the Vistamark AI (the same `ANTHROPIC_API_KEY` as the AI Assistant) writes each one and saves it with a forced `save_canvas` tool call. Tabs are shared between the two sign-ins, up to 40.
 - **A tab holds no figures.** It is an HTML fragment with its script. Each time it opens, the browser builds `DATA` from the same sources as the Overview (balance sheet rows, properties with tenants and leases, the Schwab positions, the next-12-months statement, Cash Flow assumptions, Watch Items and Discussion Topics) and hands it to the tab with `INPUTS` and a few formatting helpers (`fmt`).
 - **Inputs** are the assumptions a tab needs that the site doesn't have (a price, a proposed rate). The AI declares them; they are saved as data beside the tab and edited above it. A change re-runs the tab. Saved values carry over when the AI changes the tab.
 - **Change with the AI** sends the current tab back with an instruction. The five versions before each change are kept (Undo the last AI change); deleted tabs can be restored from Recently deleted.
