@@ -60,6 +60,27 @@
     Chart.defaults.color = "#4a5b78";
     return new Chart(canvas, config);
   }
+  // The y-axis of a growth-of-$1 chart: 5% of the lines' own range below the lowest point and above the highest, never a forced $0,
+  // with round amounts inside. Chart.js leaves hidden lines out of the limits by itself.
+  function growthAxis() {
+    let dp = 2;
+    return {
+      bounds: "data",
+      afterDataLimits: (ax) => {
+        const lo = ax.min, hi = ax.max, pad = (hi - lo) * 0.05 || Math.abs(hi) * 0.01 || 0.01;
+        ax.min = lo >= 0 ? Math.max(0, lo - pad) : lo - pad;
+        ax.max = hi + pad;
+      },
+      afterBuildTicks: (ax) => {
+        const raw = (ax.max - ax.min) / 5, p = Math.pow(10, Math.floor(Math.log10(raw) + 1e-9)), m = raw / p;
+        const step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p, out = [];
+        for (let i = Math.ceil(ax.min / step - 1e-9); i * step <= ax.max + step * 1e-9; i++) out.push({ value: +(i * step).toPrecision(12) });
+        dp = step < 0.01 ? 3 : 2;
+        ax.ticks = out;
+      },
+      ticks: { callback: (v) => "$" + Number(v).toFixed(dp) },
+    };
+  }
   const moneyTick = (v) => (Math.abs(v) >= 1e6 ? `$${(v / 1e6).toFixed(1)}M` : Math.abs(v) >= 1e3 ? `$${Math.round(v / 1e3)}K` : `$${v}`);
 
   /* ---------- market data (EODHD via /api/market) ---------- */
@@ -509,7 +530,7 @@
     const chart = draw(canvas, {
       type: "line", data: { labels, datasets: [{ label: "Blue Sky account (TWR)", data: P.series.map((x) => x.growth), borderColor: C.gold, backgroundColor: C.gold, borderWidth: 3, tension: 0.2, pointRadius: 3 }] },
       options: { responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
-        scales: { y: { ticks: { callback: (v) => "$" + Number(v).toFixed(2) } } },
+        scales: { y: growthAxis() },
         plugins: { legend: { labels: { filter: (item, d) => !d.datasets[item.datasetIndex].part || !d.datasets[item.datasetIndex].hidden }, onClick: (e, item, legend) => { const ds = legend.chart.data.datasets[item.datasetIndex]; if (ds.part) return; Chart.defaults.plugins.legend.onClick.call(legend, e, item, legend); } },
           tooltip: { callbacks: { label: (c) => (c.raw == null ? `${c.dataset.label}: —` : `${c.dataset.label}: $${Number(c.raw).toFixed(3)} (${pct(c.raw - 1)})`) } } } },
     });
