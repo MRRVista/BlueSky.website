@@ -9,9 +9,10 @@
   const h = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
   async function post(body) {
-    const r = await fetch("/api/upload", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const r = await fetch("/api/upload", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+    if (!r) return { error: "The site couldn't be reached. Check the connection and try again." };
     if (r.status === 401) { location.replace("/"); return null; }
-    return r.json().catch(() => ({ error: "Unexpected response." }));
+    return r.json().catch(() => ({ error: r.status === 413 ? "That file is too large. Export a shorter date range and upload again." : "Unexpected response." }));
   }
 
   function showResults(res) {
@@ -88,7 +89,18 @@
     let payload;
     try { payload = await Promise.all(files.map(async (f) => ({ name: f.name, text: await toText(f) }))); }
     catch { results.replaceChildren(h("p", "msg err", "An Excel file couldn't be opened here. Upload the original CSV from Schwab instead.")); return; }
-    showResults(await post({ files: payload }));
+    input.value = ""; // so the same file can be picked again
+    // The server takes about 4.5 MB at a time, so several large exports go up in parts.
+    const LIMIT = 4e6, size = (x) => new Blob([JSON.stringify(x.text)]).size, parts = [], res = { results: [] };
+    let room = 0;
+    for (const x of payload) { const n = size(x); if (!parts.length || n > room) { parts.push([]); room = LIMIT; } parts[parts.length - 1].push(x); room -= n; }
+    for (const part of parts) {
+      const r = await post({ files: part });
+      if (!r) return;
+      res.results.push(...(r.results || (r.error ? part.map((x) => ({ name: x.name, ok: false, message: r.error })) : [])));
+      if (r.error && r.results) res.error = r.error;
+    }
+    showResults(res);
   }
 
 
@@ -121,7 +133,7 @@
       const sig = await call({ op: "sign", filename: f.name, size: f.size });
       const put = await fetch(sig.url, { method: "PUT", headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }, body: f });
       if (!put.ok) throw new Error("The workbook didn't upload to Documents.");
-      await call({ op: "commit", id: sig.id, pathname: sig.pathname, filename: f.name, label: `5100 Main report workbook (${f.name})`, category: "Reports & models", docDate: new Date().toISOString().slice(0, 10), notes: "Uploaded on the Upload page; replaced the report tabs." });
+      await call({ op: "commit", id: sig.id, pathname: sig.pathname, filename: f.name, label: `5100 Main report workbook (${f.name})`, category: "Reports & models", docDate: new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" }), notes: "Uploaded on the Upload page; replaced the report tabs." });
       docId = sig.id; filed = " The workbook is filed in Documents under Reports & models.";
     } catch (e) { filed = ` (${e.message} The report itself still updates.)`; }
     const r = await fetch("/api/report", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ report: rep, docId }) });

@@ -1,5 +1,5 @@
 import { getSession } from "../lib/auth.js";
-import { readJson, PORTFOLIO_PATH } from "../lib/store.js";
+import { guarded, readJson, PORTFOLIO_PATH } from "../lib/store.js";
 import { computeAnalytics } from "../lib/analytics.js";
 import { readStore, readArchive, allAccounts } from "../lib/plaidcore.js";
 import { portfolioAccount, otherBuys, accountIncome } from "../lib/feeds.js";
@@ -9,7 +9,7 @@ import { withLots } from "../lib/schwablots.js";
 import { loadAccounts } from "../lib/schwabaccts.js";
 import { canLinkVista } from "../lib/handlers/balance.js";
 
-export default async function handler(req, res) {
+export default guarded(async function handler(req, res) {
   res.setHeader("Cache-Control", "private, no-store");
   const session = await getSession(req);
   if (!session) return res.status(401).json({ error: "Sign in to view analytics." });
@@ -29,4 +29,4 @@ export default async function handler(req, res) {
     schwabAccounts = await loadAccounts({ balance: bal, plaidAccounts: allAccounts(store), archive, canLink: canLinkVista(session) });
   } catch (e) { console.error("other buys", e.message); }
   return res.status(200).json({ ...computeAnalytics(portfolio), accountIncome: accounts, portfolioAccountId, schwabAccounts });
-}
+});

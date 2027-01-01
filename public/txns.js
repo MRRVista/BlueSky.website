@@ -82,7 +82,7 @@
         .concat(d.rows.map((x) => [x.date, x.account, x.merchant || x.name, Math.round(-x.amount * 100) / 100, x.kind === "inv" ? x.sub || x.type : x.pfcd || x.pfc || "", (x.u && x.u.category) || "", pname(x.u && x.u.propertyId), (x.u && x.u.note) || "", x.sym || "", x.qty || "", x.pending ? "yes" : "", x.id]));
       const wb = X.utils.book_new();
       X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(rows), "Transactions");
-      X.writeFile(wb, `transactions_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      X.writeFile(wb, `transactions_${new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" })}.xlsx`);
     }
     load();
   }

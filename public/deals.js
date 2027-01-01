@@ -550,7 +550,7 @@
     const P = purchase(d), box = h("div"), prices = [...new Set([-300000, -200000, -100000, -50000, 0, 50000, 100000].map((x) => P.price + x).filter((x) => x > 0))];
     box.append(section("If the price changes"), table(["Price", "A square foot", "All in", "Value when done", "Profit", "Profit share", "Return on cost"], prices.map((v) => { const X = purchase({ ...d, price: v }); return { cls: v === P.price ? "total" : null, cells: [usd(v), usd(X.sf ? v / X.sf : null), usd(X.allIn), usd(X.valueDone), usd(X.profit), pct(X.valueDone ? X.profit / X.valueDone : null), pct(X.returnDone)] }; })));
     const base = n0(d.newRentPsf), rents = [-4, -2, 0, 3, 6].map((x) => base + x).filter((x) => x > 0);
-    box.append(section("If the new rent comes in different"), table(["Rent a square foot", "Net income", "Value when done", "Most to pay", "Profit at this price"], rents.map((v) => { const X = purchase({ ...d, newRentPsf: v }); return { cls: v === base ? "total" : null, cells: [usd(v), usd(X.noiDone), usd(X.valueDone), usd(X.maxPrice), usd(X.profit)] }; })));
+    box.append(section("If the new rent comes in different"), table(["Rent a square foot", "Net income", "Value when done", "Most to pay", "Profit at this price"], rents.map((v) => { const X = purchase({ ...d, newRentPsf: v }); return { cls: v === base ? "total" : null, cells: [usd(v, v % 1 ? 2 : 0), usd(X.noiDone), usd(X.valueDone), usd(X.maxPrice), usd(X.profit)] }; })));
     return box;
   }
   function rollView(d) {

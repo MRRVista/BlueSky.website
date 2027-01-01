@@ -85,7 +85,7 @@
   async function siteNow() {
     const { M, Y1, ctx } = await window.BSWealthModel.snapshot(true);
     if (!ctx.balance || !ctx.props) throw new Error("The balance sheet or the buildings didn't load.");
-    const T = window.BSBalance.compute(M), figures = await window.BSWealthModel.yearFigures(true).catch(() => ({}));
+    const T = window.BSBalance.compute(M), figures = await window.BSWealthModel.yearFigures(S.inputs.tax.year || S.params.year).catch(() => ({}));
     const X = await api(`/api/inputs?view=tax&annualize=1&buildings=${encodeURIComponent(JSON.stringify(figures))}`).catch(() => null);
     return { M, Y1, T, X, B: ctx.balance, D: ctx.props, L: ctx.loans };
   }
@@ -291,7 +291,7 @@
             try { sessionStorage.removeItem("bs-plaid-link"); } catch {}
             window.dispatchEvent(new CustomEvent("bs:data-changed", { detail: ["balance", "properties", "portfolio", "inputs"] }));
             // The first sync can take a while; only redraw if they're still on the Inputs tab.
-            if (/^#inputs\b/.test(location.hash || "")) renderInputs(root || document.getElementById("report"));
+            if (/^#inputs\b/.test(location.hash || "")) renderInputs(root && root.isConnected ? root : document.getElementById("report"));
           } catch (e) { say(e.message, "err"); }
         },
         onExit: (err) => { if (err) say(err.display_message || err.error_message || "Plaid closed.", "err"); } });
@@ -351,7 +351,7 @@
   // Rent roll rows from the tenants and leases on the building's own tab.
   function tenantRows(p) {
     const ls = p.leases || [], d = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
-    return (p.tenants || []).filter((t) => t.status === "active").map((t) => { const l = ls.find((x) => x.id === t.leaseId || x.tenantId === t.id), r = l && window.BSPropX.leaseRentOn(l, d); return { tenant: t.name, unit: t.suite || (l && l.suite) || "", rent: r != null ? r : t.expected || 0, sqft: l && l.sf, leaseEnd: l && l.expiration }; }).filter((x) => x.rent > 0);
+    return (p.tenants || []).filter((t) => t.status === "active").map((t) => { const l = window.BSPropX.tenantLease({ leases: ls }, t, d), r = l && window.BSPropX.leaseRentOn(l, d); return { tenant: t.name, unit: t.suite || (l && l.suite) || "", rent: r != null ? r : t.expected || 0, sqft: l && l.sf, leaseEnd: l && l.expiration }; }).filter((x) => x.rent > 0);
   }
   async function propertiesSection(root, D, I, L, N) {
     const wrap = h("div", { "data-sec": "Properties" });
@@ -616,9 +616,17 @@
       h("button", { class: "btn-small", type: "button", onclick: async () => {
         const over = JSON.parse(JSON.stringify(S.inputs.params || {}));
         const setP = (o, path, v) => { let c = o; path.slice(0, -1).forEach((k) => { c[k] = c[k] && typeof c[k] === "object" ? c[k] : (typeof path[path.indexOf(k) + 1] === "number" ? [] : {}); c = c[k]; }); c[path[path.length - 1]] = v; };
-        inputs.forEach(([path, i]) => { const base = path.reduce((o, k) => o && o[k], B); const v = num(i.value); if (v != null && v !== base) { if (typeof path[path.length - 1] === "number") { const arrPath = path.slice(0, -1); const arr = (arrPath.reduce((o, k) => o && o[k], over) || arrPath.reduce((o, k) => o && o[k], P)).slice(); arr[path[path.length - 1]] = v; setP(over, arrPath, arr); } else setP(over, path, v); } });
+        // The published figure typed back (or a box cleared) takes the change off again.
+        const dropP = (o, path) => { const c = path.slice(0, -1).reduce((x, k) => x && x[k], o); if (c && typeof c === "object") delete c[path[path.length - 1]]; };
+        const at = (o, path) => path.reduce((x, k) => x && x[k], o), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        inputs.forEach(([path, i]) => {
+          const base = at(B, path), v = num(i.value) ?? base;
+          if (typeof path[path.length - 1] !== "number") { if (v !== base) setP(over, path, v); else dropP(over, path); return; }
+          const arrPath = path.slice(0, -1), arr = (at(over, arrPath) || at(B, arrPath)).slice(); arr[path[path.length - 1]] = v;
+          if (same(arr, at(B, arrPath))) dropP(over, arrPath); else setP(over, arrPath, arr);
+        });
         const nb = brIns.map(([a, b2]) => [num(a.value), num(b2.value)]);
-        if (JSON.stringify(nb) !== JSON.stringify(B.federal.brackets[fs])) setP(over, ["federal", "brackets", fs], nb);
+        if (JSON.stringify(nb) !== JSON.stringify(B.federal.brackets[fs])) setP(over, ["federal", "brackets", fs], nb); else dropP(over, ["federal", "brackets", fs]);
         try { await save("params", { params: over }); toast(root.firstChild, "Tax law saved."); renderInputs(root); } catch (e) { toast(root.firstChild, e.message, "err"); }
       } }, "Save tax law"),
       h("button", { class: "link-button dark", type: "button", onclick: async () => { if (!confirm("Reset every tax-law value to the preloaded defaults?")) return; try { await save("resetParams"); renderInputs(root); } catch (e) { toast(root.firstChild, e.message, "err"); } } }, "Reset to defaults")));
@@ -683,7 +691,7 @@
     let X;
     try {
       // Each building's year as its own tab shows it, so the plan and the building agree.
-      const figures = await window.BSWealthModel.yearFigures(true).catch(() => ({}));
+      const figures = await window.BSWealthModel.yearFigures(S.inputs.tax.year || S.params.year).catch(() => ({}));
       X = await api(`/api/inputs?view=tax${annualize ? "&annualize=1" : ""}&buildings=${encodeURIComponent(JSON.stringify(figures))}`);
     } catch (e) { root.replaceChildren(sheet("Tax Plan", e.message)); return; }
     const s = sheet(`Tax Plan, ${X.year}`, "A full-year estimate of federal and Illinois tax on everything this site tracks: portfolio distributions and realized gains, margin interest, the buildings (rent, expenses, mortgage interest, depreciation and cost segregation), passive-loss limits, QBI and the 3.8% net investment income tax. Change any assumption on the Inputs page. A planning estimate to review with Jason, not tax advice.");
@@ -729,7 +737,7 @@
     lines("Federal tax", [line("Adjusted gross income", X.agi), line("Taxable income", X.taxable, "sum"), line("  taxed at ordinary rates", X.ordinaryTaxable), line("  taxed at long-term rates", X.preferential, null, `(0%: ${usd(Fd.at0)}, 15%: ${usd(Fd.at15)}, 20%: ${usd(Fd.at20)})`),
       line("Tax on ordinary income", Fd.ordinary), line("Tax on long-term gains / qualified dividends", Fd.preferential), line("Federal income tax", Fd.total, "sum"),
       line("Net investment income tax (Form 8960)", X.niit.tax, null, `(3.8% × ${usd(X.niit.base)})`), line("Federal total", Fd.total + X.niit.tax, "total")]);
-    lines("Illinois (IL-1040)", [line("Federal AGI", X.agi), line("Bonus depreciation addback, net", X.illinois.addback), line("Exemption", -X.illinois.exemption), line("Illinois base income", X.illinois.base - X.illinois.exemption, "sum"), line("Illinois tax at 4.95%", X.illinois.tax, "total")]);
+    lines("Illinois (IL-1040)", [line("Federal AGI", X.agi), line("Bonus depreciation addback, net", X.illinois.addback), line("Exemption", -X.illinois.exemption), line("Illinois base income", X.illinois.base - X.illinois.exemption, "sum"), line(`Illinois tax at ${X.marginal.illinois}%`, X.illinois.tax, "total")]);
     const Cf = X.carryforwards;
     lines(`Carried into ${X.year + 1}`, [line("Short-term capital loss", Cf.stLoss), line("Long-term capital loss", Cf.ltLoss), line("Suspended passive losses", Cf.passive), line("Investment interest", Cf.investmentInterest), Cf.qbiLoss ? line("QBI loss", Cf.qbiLoss) : null, Cf.nol ? line("Net operating loss", Cf.nol) : null].filter(Boolean),
       "Enter these as next year's carryforwards on the Inputs page once the return is filed.");

@@ -17,6 +17,7 @@ import leases from "../lib/handlers/leases.js";
 import canvass from "../lib/handlers/canvass.js";
 import deals from "../lib/handlers/deals.js";
 import layout from "../lib/handlers/layout.js";
+import { guarded } from "../lib/store.js";
 import { getFedFunds } from "../lib/fedfunds.js";
 import { refreshVista } from "../lib/vistalink.js";
 import { refreshLots } from "../lib/schwablots.js";
@@ -29,7 +30,7 @@ async function daily(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (!(process.env.CRON_SECRET && req.headers.authorization === `Bearer ${process.env.CRON_SECRET}`)) return res.status(401).json({ error: "Unauthorized" });
   const out = {};
-  try { const ff = await getFedFunds({ force: true }); out.fedfunds = { upper: ff.upper, error: ff.error || null }; } catch (e) { out.fedfunds = { error: e.message }; }
+  try { const ff = await getFedFunds({ force: true, patient: true }); out.fedfunds = { upper: ff.upper, error: ff.error || null }; } catch (e) { out.fedfunds = { error: e.message }; }
   try { out.plaid = await dailyPlaid(); } catch (e) { out.plaid = { error: e.message }; }
   try { const v = await refreshVista({ force: true }); out.vista = v.cfg.configured ? { accounts: v.store.accounts.length, dataDate: v.store.dataDate, error: v.store.error ? v.store.error.code : null } : { skipped: "VistaBalancer link not configured" }; } catch (e) { out.vista = { error: e.message }; }
   try { const l = await refreshLots({ force: true }); out.lots = { asOf: l.store.asOf, lots: l.store.lots.length, error: l.store.error }; } catch (e) { out.lots = { error: e.message }; }
@@ -41,7 +42,7 @@ async function daily(req, res) {
 const routes = { loans, notes, docs, fedfunds, properties, ai, plan, split, inputs, caprates, plaid, balance, archive, leases, canvass, deals, layout, daily };
 
 export default async function handler(req, res) {
-  const route = routes[req.query.r];
+  const route = Object.hasOwn(routes, String(req.query.r)) ? routes[req.query.r] : null;
   if (!route) return res.status(404).json({ error: "Not found." });
-  return route(req, res);
+  return guarded(route)(req, res);
 }

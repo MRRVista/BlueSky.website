@@ -188,7 +188,7 @@
     // hidden sections
     if (slug !== "ai") for (const s of P.hidden || []) { const hd = findHead(s); if (hd) unit(hd).forEach((n) => { if (!n.classList.contains("bsl-block")) n.classList.add("bsl-hidden"); }); }
     // reworded labels
-    const words = new Map(L.labels.filter((x) => x.page === "all" || x.page === slug).sort((a) => (a.page === "all" ? -1 : 1)).map((x) => [norm(x.from), x.to]));
+    const words = new Map(L.labels.filter((x) => x.page === "all" || x.page === slug).sort((a, b) => (b.page === "all") - (a.page === "all")).map((x) => [norm(x.from), x.to]));
     if (words.size) {
       for (const hd of headings()) { const to = words.get(norm(ownText(hd))); if (to && !hd.dataset.bslOwn) setHead(hd, to); }
       const w = document.createTreeWalker(report, NodeFilter.SHOW_TEXT);

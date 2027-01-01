@@ -81,8 +81,8 @@
       trashEl.replaceChildren(...trash());
     };
     const save = async (body, msg) => {
-      try { data = await api("/api/notes", { board: key, ...body }); draw(); if (msg) toast(s, msg); }
-      catch (e) { toast(s, e.message, "err"); }
+      try { data = await api("/api/notes", { board: key, ...body }); draw(); if (msg) toast(s, msg); return true; }
+      catch (e) { toast(s, e.message, "err"); return false; }
     };
 
     function card(it, n) {
@@ -157,7 +157,7 @@
         items = [{ ...base, ...Object.fromEntries(cfg.fields.map(([k]) => [k, addInputs[k].value.trim()])) }];
       }
       if (!items.length || !items.some((i) => i.title)) { toast(s, "Type or paste something first.", "err"); return; }
-      await save({ op: "add", items }, `${items.length} item${items.length > 1 ? "s" : ""} added.`);
+      if (!(await save({ op: "add", items }, `${items.length} item${items.length > 1 ? "s" : ""} added.`))) return; // what was typed stays
       cfg.fields.forEach(([k]) => (addInputs[k].value = ""));
     }
 
@@ -296,15 +296,22 @@
         const { links } = await api("/api/docs?links=" + rows.map((d) => d.id).join(","));
         const zip = new window.JSZip();
         let i = 0;
+        const used = new Set(), missed = [];
         for (const d of rows) {
           zipBtn.textContent = `Adding ${++i} of ${rows.length}…`;
-          const r = await fetch(links[d.id]);
-          if (!r.ok) continue;
-          zip.folder(d.category).file(`${d.docDate ? d.docDate + " " : ""}${d.filename}`.replace(/[\\/:*?"<>|]/g, "_"), await r.blob());
+          const r = links[d.id] ? await fetch(links[d.id]).catch(() => null) : null;
+          if (!r || !r.ok) { missed.push(d.label || d.filename); continue; }
+          // Two files with one name both go in: the second gets (2).
+          const name = `${d.docDate ? d.docDate + " " : ""}${d.filename}`.replace(/[\\/:*?"<>|]/g, "_"), dot = name.lastIndexOf(".");
+          let out = name;
+          for (let n = 2; used.has(`${d.category}/${out}`.toLowerCase()); n++) out = dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`;
+          used.add(`${d.category}/${out}`.toLowerCase());
+          zip.folder(d.category).file(out, await r.blob());
         }
         const blob = await zip.generateAsync({ type: "blob" });
         const a = h("a", { href: URL.createObjectURL(blob), download: `blue-sky-documents-${today()}.zip` });
         document.body.append(a); a.click(); a.remove();
+        if (missed.length) toast(s, `${missed.length} file${missed.length > 1 ? "s" : ""} couldn't be added to the zip: ${missed.join(", ")}.`, "err");
       } catch { toast(s, "The zip couldn't be built. Download files one at a time instead.", "err"); }
       zipBtn.disabled = false; zipBtn.textContent = "Download shown as .zip";
     });
@@ -330,8 +337,8 @@
     const body = h("div");
     s.append(body);
     const act = async (payload, msg) => {
-      try { st = await api("/api/loans", payload); draw(); if (msg) toast(s, msg); }
-      catch (e) { toast(s, e.message, "err"); }
+      try { st = await api("/api/loans", payload); draw(); if (msg) toast(s, msg); return true; }
+      catch (e) { toast(s, e.message, "err"); return false; }
     };
 
     function draw() {
@@ -389,9 +396,9 @@
 
       // Add loan
       const addD = h("details", { class: "ws-add" }, h("summary", {}, h("strong", {}, "Add a loan")));
-      addD.append(loanForm({ kind: "amortizing", rateType: "fixed", openedDate: today() }, (loan, startBalance) => act({ op: "add", loan }, "Loan added.").then(async () => {
-        if (startBalance && startBalance.value !== "") { const added = st.loans[st.loans.length - 1]; if (added) await act({ op: "balance", id: added.id, value: startBalance.value, asOf: startBalance.asOf }); }
-      }), true));
+      addD.append(loanForm({ kind: "amortizing", rateType: "fixed", openedDate: today() }, (loan, startBalance) => { const had = new Set(st.loans.map((l) => l.id)); return act({ op: "add", loan }, "Loan added.").then(async (ok) => {
+        if (ok && startBalance && startBalance.value !== "") { const added = st.loans.find((l) => !had.has(l.id)); if (added) await act({ op: "balance", id: added.id, value: startBalance.value, asOf: startBalance.asOf }); }
+      }); }, true));
       body.append(addD);
 
       if (closed.length) {
@@ -488,7 +495,7 @@
           h("button", { class: "btn-small", type: "button", onclick: () => {
             const loan = Object.fromEntries(Object.entries(I).map(([k, el]) => [k, el.type === "checkbox" ? el.checked : el.value]));
             if (!loan.name.trim()) { toast(s, "Give the loan a name.", "err"); return; }
-            onSave(loan, isNew ? { value: startBal.value, asOf: startAsOf.value } : null);
+            onSave(loan, isNew && !(startRow && startRow.hidden) ? { value: startBal.value, asOf: startAsOf.value } : null);
           } }, isNew ? "Add loan" : "Save changes"),
           onCancel ? h("button", { class: "link-button dark", type: "button", onclick: onCancel }, "Cancel") : null));
       sync();

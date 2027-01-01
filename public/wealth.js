@@ -331,7 +331,7 @@
         const E = (id) => (r.ent[id] = r.ent[id] || { inc: 0, opex: 0, interest: 0, principal: 0, balloon: 0, other: 0, tax: 0, dep: 0 });
         // portfolio income and value
         r.portIncome = (inc0 / 12 + (left * leftYield) / 1200) * Math.pow(1 + asm.incomeGrowth / 100, k / 12);
-        r.portValue = mv0 * Math.pow(1 + asm.priceGrowth / 100, (k + 1) / 12);
+        r.portValue = mv0 * Math.pow(1 + asm.priceGrowth / 100, (k + 1) / 12) + Math.max((pos && pos.cash) || 0, 0); // cash in the account doesn't grow
         E("portfolio").inc += r.portIncome;
         // properties
         r.rent = 0; r.opex = 0;
@@ -417,11 +417,12 @@
       let carriedIn = null;
       const P0 = TX ? TX.inputs.tax : {};
       let cf = { passive: P0.passiveLossCarryforward || 0, inv: P0.investmentInterestCarryforward || 0, qbi: P0.qbiLossCarryforward || 0, nol: P0.nolCarryforward || 0, ilPassive: P0.passiveLossCarryforward || 0, cap: (P0.stLossCarryforward || 0) + (P0.ltLossCarryforward || 0) };
-      // The carryforwards on the Inputs page go into the profile's year. A forecast that starts the January after first works out what
+      // The carryforwards on the Inputs page go into the profile's year. A forecast that starts the year after first works out what
       // that year leaves behind (a large write-off's unused loss), on its own depreciation and the first forecast year's rent.
-      const before = TX && months[0].slice(5) === "01" && String(+years[0] - 1) === String(P0.year || TX.params.year) ? String(+years[0] - 1) : null;
+      const before = TX && String(+years[0] - 1) === String(P0.year || TX.params.year) ? String(+years[0] - 1) : null;
       (before ? [before, ...years] : years).forEach((y) => {
         const rs = rows.filter((r) => r.year === (y === before ? years[0] : y)), up = 12 / rs.length;
+        const cu = y === before ? 1 : up; // the year before counts as a whole year, so its carryforwards aren't scaled to a part of one
         const port = sum(rs, (r) => r.portIncome), mInt = sum(rs, (r) => r.marginInterest), cust = sum(rs, (r) => r.customTaxable);
         const perProp = flowProps.map((pv) => {
           const e = rs.map((r) => r.ent[pv.id] || {}), own = (((TX && TX.inputs.properties[pv.id]) || {}).depreciation) || {};
@@ -436,13 +437,13 @@
         if (!TX) return;
         const roc = port * (P0.rocPct || 0) / 100, qual = (port - roc) * (P0.cashDivQualifiedPct || 0) / 100, nonQual = port - roc - qual;
         const homeTax = sum(homes.filter((x) => on(x.id)), (x) => ((((TX.inputs.properties[x.id] || {}).expenses) || {}).propertyTax || 0)), capLoss = Math.min(F.capitalLossLimit, cf.cap);
-        const T = { ...P0, passiveLossCarryforward: cf.passive * up, investmentInterestCarryforward: cf.inv * up, qbiLossCarryforward: cf.qbi * up, nolCarryforward: cf.nol * up, passiveLossCarryforwardIL: cf.ilPassive * up };
+        const T = { ...P0, passiveLossCarryforward: cf.passive * cu, investmentInterestCarryforward: cf.inv * cu, qbiLossCarryforward: cf.qbi * cu, nolCarryforward: cf.nol * cu, passiveLossCarryforwardIL: cf.ilPassive * cu };
         const X = ctx.taxcore.householdTax(TX.params, { ...T, otherOrdinaryIncome: (P0.otherOrdinaryIncome || 0) + cust * up }, { nonQual: nonQual * up, qualDiv: qual * up + (P0.otherQualifiedDividends || 0), capLossDeduction: capLoss, marginInterest: mInt * up,
           rentalNet: rentalNet * up, ilAdjust: sum(perProp, (x) => x.ilAdjust) * up, ubia: sum(perProp, (x) => x.ubia), rentalInvestInterest: traced * up, homeTax, homeInterest: sum(rs, (r) => r.homeInterest) * up });
         const base = ctx.taxcore.householdTax(TX.params, { ...P0, passiveLossCarryforward: 0, investmentInterestCarryforward: 0, qbiLossCarryforward: 0, nolCarryforward: 0 }, { qualDiv: P0.otherQualifiedDividends || 0 });
         // In a part year a loss that grows is the whole year's (one write-off), while one being used up shrinks by this part only.
-        const left = (had, now) => (now > had * up ? had + now - had * up : now / up);
-        cf = { passive: left(cf.passive, X.suspended), inv: X.invInterestCF / up, qbi: left(cf.qbi, X.qbiLossCF), nol: left(cf.nol, X.nolCF), ilPassive: left(cf.ilPassive, X.suspendedIL), cap: y === before ? cf.cap : cf.cap - capLoss };
+        const left = (had, now) => (now > had * cu ? had + now - had * cu : now / cu);
+        cf = { passive: left(cf.passive, X.suspended), inv: X.invInterestCF / cu, qbi: left(cf.qbi, X.qbiLossCF), nol: left(cf.nol, X.nolCF), ilPassive: left(cf.ilPassive, X.suspendedIL), cap: y === before ? cf.cap : cf.cap - capLoss };
         if (y === before) { delete byYear[y]; carriedIn = { year: y, loss: cf.passive + cf.nol }; return; }
         const part = (k) => (X[k] - base[k]) / up;
         Object.assign(Y, { taxable: X.taxable / up, deduction: X.deduction / up, itemizing: X.itemizing, qbi: X.qbi / up, invDed: X.invInterestDed / up, fed: part("fedIncomeTax"), niit: part("niit"), il: part("ilTax"), total: Math.max(part("total"), 0),
@@ -525,10 +526,13 @@
   async function snapshot(force) { const ctx = await loadAll(force); const M = buildModel(ctx, { ...A(), includeDeals: false }); return { M, Y1: statement(M, 0, 12), ctx }; }
   // A year of each owned building as its own tab shows it (Tax Plan and Valuation). Rent is 0 when the tab itself uses the pro forma.
   // For a tax year, a building whose rent has stepped up counts what came in this year plus the current rent for the days left.
-  async function yearFigures(forTax) {
-    const { M, Y1 } = await snapshot();
+  // A tax year that's over uses what came in and went out during it.
+  async function yearFigures(taxYear) {
+    const { M, Y1 } = await snapshot(), forTax = !!taxYear;
     return Object.fromEntries(M.props.map((pv) => { const f = cardFigures(M, pv, Y1), n = (v) => Math.round(v || 0);
       const t = today(), year = t.slice(0, 4), left = Math.round((Date.parse(`${year}-12-31`) - Date.parse(t)) / 864e5), rent = forTax && f.E && f.E.current ? sum(pv.bank.rows.concat(f.E.rows).filter((r) => r.income && r.date.slice(0, 4) === year), (r) => r.amount) + (f.E.gross * left) / 365 : f.pv2.gross;
+      const past = forTax && String(taxYear) < year && window.BSPropX && window.BSPropX.yearActual ? window.BSPropX.yearActual(pv.p, window.BSProps.catType, String(taxYear), f.E, (pv.b || {}).opexAnnual || 0) : null;
+      if (past) return [pv.id, { rent: n(past.rent), opex: n(past.opex), interest: n(f.c.interest), debt: n(f.debt), value: n(f.V) }];
       return [pv.id, { rent: f.E || pv.src === "actual" ? n(rent) : 0, opex: n(f.pv2.opex), interest: n(f.c.interest), debt: n(f.debt), value: n(f.V) }]; }).concat(M.homes.map((x) => { const d = M.debts.filter((y) => y.secures === x.id); return [x.id, { rent: 0, opex: 0, interest: Math.round(sum(d, (y) => (y.balance * (y.rate || 0)) / 100)), debt: Math.round(sum(d, (y) => y.balance)), value: Math.round(x.value || 0) }]; })));
   }
   window.BSWealthModel = { isHome, estimateFor, cardFigures, yearFigures, buildModel, statement, DEFAULTS, snapshot, propertyCard: (M, pv, Y1) => propertyCard(M, pv, Y1) }; // also for testing
@@ -940,7 +944,7 @@
         pick("taxTiming", "Tax timing", [["monthly", "Set aside each month"], ["quarterly", "Quarterly estimates"]]),
         pick("dealCashTo", "Cash left after planned deals", [["schwab", "Goes into Schwab"], ["cash", "Keep as cash"]], "Once the purchase closes"),
         numIn("startCash", "Other cash on hand today $", "1000")),
-      h("p", { class: "note" }, "Tax rates come from the Income tab's tax assumptions. Rent, expenses, cap rates and depreciation inputs are on each building's own tab; loans on the Admin tab."));
+      h("p", { class: "note" }, "Taxes follow the Tax Plan's rules and the tax profile on the Inputs page. Rent, expenses, cap rates and depreciation inputs are on each building's own tab; loans on the Admin tab."));
     const msg = h("span", { class: "note inline", role: "status" });
     const saveBtn = h("button", { type: "button", class: "btn-small", disabled: !dirty }, "Save as default for both of you");
     saveBtn.addEventListener("click", async () => {

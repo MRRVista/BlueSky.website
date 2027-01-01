@@ -511,7 +511,7 @@
         { label: "Description", get: (r) => r.description || "" },
         { label: "Amount", num: 1, get: (r) => usd(signed(r), 2), raw: (r) => signed(r) },
         { label: "Source", get: (r) => h("span", { class: "muted small" }, r.source === "manual" ? "entered" : r.source) },
-        { label: "Last change", get: (r) => h("span", { class: "muted small" }, `${who(r.updatedBy)}, ${fmtDate(String(r.updatedAt).slice(0, 10))}`) },
+        { label: "Last change", get: (r) => h("span", { class: "muted small" }, [who(r.updatedBy), r.updatedAt && fmtDate(r.updatedAt)].filter(Boolean).join(", ")) },
         { label: "", get: (r) => h("span", { class: "ws-actions" },
           h("button", { type: "button", class: "link-button dark", onclick: () => editRow(r) }, "Edit"),
           h("button", { type: "button", class: "link-button danger", onclick: () => run({ op: "deleteEntries", ids: [r.id] }, "Deleted. Restore it from Recently deleted.") }, "Delete")) },

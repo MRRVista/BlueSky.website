@@ -174,7 +174,7 @@
       const d = new Date(Date.UTC(ly, lm - 1 - k, 1));
       const ym = d.toISOString().slice(0, 7), mi = d.getUTCMonth(), yy = d.getUTCFullYear();
       const isCur = k === 0;
-      out.push(rangeWindow(A, { key: `M${ym}`, label: `${MON[mi]} ${yy}${isCur ? " to date" : ""}`, chip: `${MON[mi]} '${String(yy).slice(2)}`, group: "month",
+      out.push(rangeWindow(A, { key: `M${ym}`, label: `${MON[mi]} ${yy}${isCur && last < monthEnd(ym) ? " to date" : ""}`, chip: `${MON[mi]} '${String(yy).slice(2)}`, group: "month",
         start: prevMonthEnd(ym), end: isCur ? last : monthEnd(ym) }));
     }
     if (custom && custom.from && custom.to) out.push(rangeWindow(A, { key: "CUSTOM", label: "Custom range", chip: "Custom", group: "custom", start: addDaysIso(custom.from, -1), end: custom.to, snap: true }));
@@ -294,7 +294,7 @@
     if (!marginRateP) marginRateP = fetch("/api/loans", { credentials: "same-origin" }).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((L) => {
       const row = L && (L.rows || []).find((x) => x.kind === "margin" && x.status === "open" && x.rate != null);
       if (row) return { rate: row.rate, source: "margin rate from the Loans tab" };
-      const pos = A.positions, cut = addDaysIso(A.performance.end || new Date().toISOString().slice(0, 10), -92);
+      const pos = A.positions, cut = addDaysIso(A.performance.end || new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" }), -92);
       const paid = -sum(A.income.items.filter((x) => x.k === "Margin interest" && x.d > cut), (x) => x.a);
       if (pos && pos.margin > 0 && paid > 0) return { rate: (paid / pos.margin) * (365 / 92) * 100, source: "rate implied by the last 3 months of margin interest" };
       const b = bmCfg(A);
@@ -317,7 +317,7 @@
   function bmFetch(A, symbols) {
     const dates = A.performance.series.map((x) => x.date).join(",");
     const key = symbols.slice().sort().join(",") + "|" + dates;
-    if (!bmCache[key]) bmCache[key] = market({ kind: "benchmarks", dates, symbols: symbols.join(",") }).catch(() => ({ connected: true, error: 1 }));
+    if (!bmCache[key]) bmCache[key] = market({ kind: "benchmarks", dates, symbols: symbols.join(",") }).catch(() => ({ connected: true, error: 1 })).then((m) => { if (m.error) delete bmCache[key]; return m; }); // a failed read is tried again next time
     return bmCache[key];
   }
   // Growth of $1 for the blend at each statement date across the whole inception series.
@@ -411,7 +411,7 @@
     const datalist = h("datalist", { id: listId }, cat.map((c) => h("option", { value: c.symbol }, `${c.name} · ${c.group}`)));
     const lookups = {};
     const lookup = (sym) => {
-      if (!lookups[sym]) lookups[sym] = market({ kind: "lookup", symbol: sym }).catch(() => ({ error: 1 }));
+      if (!lookups[sym]) lookups[sym] = market({ kind: "lookup", symbol: sym }).catch(() => ({ error: 1 })).then((m) => { if (m.error) delete lookups[sym]; return m; });
       return lookups[sym];
     };
     const total = () => cfg.components.reduce((a, c) => a + (Number(c.weight) || 0), 0);
@@ -1303,6 +1303,7 @@
     const qual = inc["Qualified dividend"] || 0;
     const subst = inc["Substitute payment in lieu"] || 0;
     const interest = (inc["Interest"] || 0) + (inc["Cash in lieu"] || 0);
+    const capDist = inc["Capital gain distribution"] || 0, rocPaid = inc["Return of capital"] || 0;
     const calc = () => {
       const ord = taxA.ord / 100, ql = taxA.qual / 100, st = taxA.state / 100, roc = Math.min(Math.max(taxA.roc, 0), 100) / 100, other = Number(taxA.other) || 0;
       const niit = taxA.niit ? 0.038 : 0;
@@ -1310,7 +1311,7 @@
       const rocAmt = cashDiv * roc;
       const ordinaryInc = cashDiv - rocAmt + nonQual + subst + interest;
       const intDeduction = dedInt ? Math.min(interestPaid, ordinaryInc) : 0;
-      const netCap = R.st + R.lt + other;
+      const netCap = R.st + R.lt + capDist + other;
       const capLossDeduction = netCap < 0 ? Math.min(3000, -netCap) : 0;
       const carryforward = netCap < 0 ? -netCap - capLossDeduction : 0;
       const taxableCapGain = netCap > 0 ? netCap : 0;
@@ -1321,7 +1322,7 @@
       const state = Math.max(ordinaryInc + qual + taxableCapGain - capLossDeduction, 0) * st;
       const niitTax = nii * niit;
       const total = fed + state + niitTax;
-      const gross = cashDiv + nonQual + qual + subst + interest;
+      const gross = cashDiv + nonQual + qual + subst + interest + capDist + rocPaid;
       out.replaceChildren(
         table([{ label: "Line", get: (r) => r.l }, { label: "Amount", num: 1, get: (r) => r.v, raw: (r) => r.raw }], [
           { l: "Cash dividends (character pending 1099)", v: usd(cashDiv) },
@@ -1331,8 +1332,9 @@
           { l: "Interest", v: usd(interest) },
           { l: "Ordinary investment income", v: usd(ordinaryInc), _class: "sum" },
           { l: "Qualified dividends", v: usd(qual) },
+          ...(rocPaid ? [{ l: "Return of capital (reduces basis, not taxed now)", v: usd(rocPaid) }] : []),
           { l: "Margin interest deducted", v: usd(-intDeduction), raw: -intDeduction },
-          { l: `Net capital result (this account ${usd(R.st + R.lt)}${other ? `, other ${usd(other)}` : ""})`, v: usd(netCap), raw: netCap },
+          { l: `Net capital result (this account ${usd(R.st + R.lt)}${capDist ? `, capital gain distributions ${usd(capDist)}` : ""}${other ? `, other ${usd(other)}` : ""})`, v: usd(netCap), raw: netCap },
           { l: "Capital loss used against ordinary income (annual limit $3,000)", v: usd(-capLossDeduction), raw: -capLossDeduction },
           { l: "Capital loss carried forward to next year", v: usd(carryforward) },
           { l: "Estimated federal income tax", v: usd(fed), _class: "sum" },
@@ -1348,7 +1350,7 @@
 
     // Harvesting & wash-sale windows
     if (A.positions) {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
       const rows = A.positions.holdings.slice().sort((a, b) => a.gain - b.gain);
       s.append(section("Harvesting and wash-sale windows", "Selling at a loss within 30 days of buying the same fund defers the loss (wash sale). Reinvestment is off on every position, so only purchases count."));
       s.append(table([
@@ -1375,10 +1377,11 @@
     // For Jason
     s.append(section("For Jason (CPA)"));
     s.append(h("ul", { class: "jason" },
-      h("li", {}, `Net short-term capital loss of ${usd(R.st)} through ${fmtDate(R.to)}. It offsets capital gains elsewhere first; only $3,000 a year offsets ordinary income, and the rest carries forward.`),
+      h("li", {}, R.st + R.lt < 0 ? `Net capital loss of ${usd(-(R.st + R.lt))} (${usd(R.st)} short-term, ${usd(R.lt)} long-term) through ${fmtDate(R.to)}. It offsets capital gains elsewhere first; only $3,000 a year offsets ordinary income, and the rest carries forward.`
+        : `Net capital gain of ${usd(R.st + R.lt)} (${usd(R.st)} short-term, ${usd(R.lt)} long-term) through ${fmtDate(R.to)}. Capital losses elsewhere or carried in offset it first.`),
       h("li", {}, `${R.washLots} lots were wash sales, deferring ${usd(R.disallowed)} of losses into the basis of replacement shares. Not lost, but not deductible this year unless those shares are sold without a repurchase.`),
       subst ? h("li", {}, `${usd(subst)} arrived as substitute payments in lieu of dividends. That happens when margin shares are lent out; these payments are ordinary income and never qualified.`) : null,
-      h("li", {}, `${usd(interestPaid)} of margin interest paid this year: confirm Form 4952 treatment against net investment income.`),
+      h("li", {}, `${usd(interestPaid)} of margin interest paid in ${year}: confirm Form 4952 treatment against net investment income.`),
       h("li", {}, `${usd(cashDiv)} of cash dividends have no final character yet; the return-of-capital share on the 1099 drives the actual tax.`)));
 
     // Lot detail

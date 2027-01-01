@@ -93,9 +93,16 @@
     const past = sched.filter((r) => r.start && r.start <= d).sort((a, b) => (a.start < b.start ? 1 : -1))[0];
     return past ? past.monthly : null;
   }
-  const tenantLease = (p, tn) => (p.leases || []).find((l) => l.id === tn.leaseId || l.tenantId === tn.id) || null;
+  // A tenant's lease on a date: the one in force (a renewal is its own lease), else the one it's tied to, else its latest.
+  function tenantLease(p, tn, d = today()) {
+    const all = (p.leases || []).filter((l) => l.id === tn.leaseId || l.tenantId === tn.id), m = d.slice(0, 7);
+    const on = (l) => (!l.commencement || l.commencement <= d) && (!l.expiration || l.expiration >= d);
+    const inMonth = (l) => (!l.commencement || l.commencement.slice(0, 7) <= m) && (!l.expiration || l.expiration.slice(0, 7) >= m);
+    const late = all.slice().sort((a, b) => String(b.commencement || "").localeCompare(String(a.commencement || "")));
+    return late.find(on) || late.find(inMonth) || all.find((l) => l.id === tn.leaseId) || late[0] || null;
+  }
   function expectedFor(p, tn, ym) {
-    const l = tenantLease(p, tn);
+    const l = tenantLease(p, tn, ym + "-01");
     const d = ym + "-15";
     if (l) {
       if ((l.commencement && d < l.commencement.slice(0, 7) + "-01") || (l.expiration && ym > l.expiration.slice(0, 7))) return 0;
@@ -303,6 +310,20 @@
   function recognized(p, lo, hi) {
     const o = { rent: 0, costs: 0, n: 0 };
     for (const r of p.review || []) if (r.recognized && r.date > lo && r.date <= hi && !CAPITAL.has(r.suggested.category)) { o[r.amount > 0 ? "rent" : "costs"] += Math.abs(r.amount); o.n++; }
+    return o;
+  }
+  // One past calendar year of a building, from the ledger and the recognized bank items. The building's estimates are applied the
+  // same way as for its last 12 months: small unidentified payments are costs, and the pro forma's expenses are the floor.
+  function yearActual(p, catType, year, E, base) {
+    const o = { rent: 0, opex: 0, n: 0 }, set = p.estimates || {}, own = (k) => (set[k] ? set[k].value : null);
+    for (const e of p.entries || []) if (e.date.slice(0, 4) === year && !CAPITAL.has(e.category)) { const inc = catType(e.category) === "income"; o[inc ? "rent" : "opex"] += e.amount; if (inc) o.n++; }
+    for (const r of p.review || []) if (r.recognized && r.date.slice(0, 4) === year && !CAPITAL.has(r.suggested.category)) { o[r.amount > 0 ? "rent" : "opex"] += Math.abs(r.amount); if (r.amount > 0) o.n++; }
+    if (!o.n) return null;
+    if (E) {
+      for (const r of E.rows || []) if (r.income && r.date.slice(0, 4) === year) o.rent += r.amount;
+      o.opex += own("openCosts") ?? sum((p.review || []).filter((r) => !r.recognized && r.amount < 0 && !r.leave && !/income tax/.test(r.suggested.reason) && r.date.slice(0, 4) === year && -r.amount < BIG_ONE_OFF), (r) => -r.amount);
+      o.opex = own("opexGap") != null ? o.opex + own("opexGap") : Math.max(o.opex, base || 0);
+    }
     return o;
   }
   const openText = (k) => `Not counted yet: ${usd(k.open.in)} of deposits and ${usd(k.open.out)} of payments the site couldn't identify, over the last 12 months. Pick a category for each under To review, below, and the figures update.`;
@@ -881,5 +902,5 @@
     return box;
   }
 
-  window.BSPropX = { bank, recognized, estimate, bankSection, openText, sections, alerts, leaseUploader, criticalDates, missedRent, leaseRentOn };
+  window.BSPropX = { bank, tenantLease, yearActual, recognized, estimate, bankSection, openText, sections, alerts, leaseUploader, criticalDates, missedRent, leaseRentOn };
 })();

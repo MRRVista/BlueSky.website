@@ -149,7 +149,7 @@
     for (const [k, r] of Object.entries(rows)) {
       if (!k.startsWith("m:") || r.side !== "liability" || hidden.has(k)) continue;
       const a = r.plaidAccountId && plaid[r.plaidAccountId];
-      const bal = a ? a.current : r.value;
+      const bal = a && a.current != null ? a.current : r.value;
       if (!(bal > 0)) continue;
       const rate = r.rate != null ? r.rate : a && a.liability && a.liability.rate != null ? a.liability.rate : 0;
       out.push({ id: k, key: k, name: r.name, lender: a ? a.institution : null, kind: "interest-only", floating: false, rate, baseRate: rate, secures: entityOf(r.linkedTo), linkedRow: r.linkedTo,
@@ -216,7 +216,7 @@
       const lead = P ? P.lead : a ? "plaid" : r.vistaAccountId && vista[r.vistaAccountId] ? "vista" : "stored";
       const va = lead !== "plaid" && r.vistaAccountId ? vista[r.vistaAccountId] : null;
       const gone = lead === "stored" && r.vistaAccountId && !va; // the link no longer lists it: keep the last value, say so
-      const v = P && P.value != null ? P.value : lead === "plaid" && a ? a.current : va ? va.value : r.value;
+      const v = P && P.value != null ? P.value : lead === "plaid" && a && a.current != null ? a.current : va ? va.value : r.value;
       const d = r.side === "liability" ? M.debts.find((x) => x.key === k) : null;
       const lv = d && d.made ? d : r.side === "liability" && lead !== "plaid" && !d && r.payment > 0 && !hidden.has(k) ? { balance: 0, source: "paid off, by its payments*" } : null;
       add({ key: k, side: r.side, type: r.type, name: r.name, value: lv ? lv.balance : v || 0, debt: d || undefined, rate: d ? d.rate : r.rate, src: lead === "plaid" && a ? "Plaid" : va || gone ? "Vista" : "Manual", manual: true, pair: P || null,
@@ -474,7 +474,7 @@
       const save = h("button", { type: "button", class: "btn-small" }, "Save");
       save.addEventListener("click", async () => {
         const patch = { type: typeSel.value, name: name.value };
-        if (isManual) Object.assign(patch, { value: value.value, asOf: asOf.value, rate: rate.value, ...(side === "liability" ? { payment: pay.value, nextDue: due.value } : {}) });
+        if (isManual) Object.assign(patch, fromFeed ? {} : { value: value.value, asOf: asOf.value }, { rate: rate.value, ...(side === "liability" ? { payment: pay.value, nextDue: due.value } : {}) });
         if (implied) patch.rate = rate.value;
         await run({ op: "update", key: r.key, patch }, "Saved.");
         if (canVista && (vTag.value || null) !== (r.vistaAccountId || null)) await run({ op: "tag", key: r.key, vistaAccountId: vTag.value || null }, "Saved.");

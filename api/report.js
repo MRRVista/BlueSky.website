@@ -1,4 +1,5 @@
-import { get, put } from "@vercel/blob";
+import { put } from "@vercel/blob";
+import { guarded, readText } from "../lib/store.js";
 import { getSession, readJson as readBody, sameOrigin } from "../lib/auth.js";
 
 export const config = { api: { bodyParser: { sizeLimit: "4mb" } } };
@@ -15,7 +16,7 @@ function validReport(r) {
 
 // Report data lives in the private Blob store (data/report.json), never in the repo.
 // GET returns it; POST (signed in) replaces it with a workbook read on the Upload page, keeping the old one in data/report-history/.
-export default async function handler(req, res) {
+export default guarded(async function handler(req, res) {
   res.setHeader("Cache-Control", "private, no-store");
   const session = await getSession(req);
   if (!session) return res.status(401).json({ error: "Sign in to view the report." });
@@ -28,11 +29,8 @@ export default async function handler(req, res) {
     const now = new Date().toISOString();
     const report = { source: String(r.source || "workbook.xlsx").slice(0, 200), generated: now, uploadedBy: session.email, docId: body.docId ? String(body.docId).slice(0, 64) : undefined, sheets: r.sheets };
     try {
-      const old = await get(REPORT_PATH, { access: "private", useCache: false }).catch(() => null);
-      if (old && old.statusCode === 200) {
-        const text = await new Response(old.stream).text();
-        await put(`data/report-history/${now.replace(/[:.]/g, "-")}.json`, text, { access: "private", addRandomSuffix: false, contentType: "application/json" });
-      }
+      const old = await readText(REPORT_PATH); // a failed read stops here: the old report must be kept before it's replaced
+      if (old) await put(`data/report-history/${now.replace(/[:.]/g, "-")}.json`, old, { access: "private", addRandomSuffix: false, contentType: "application/json" });
       await put(REPORT_PATH, JSON.stringify(report), { access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json" });
     } catch (err) {
       console.error("report save failed", err);
@@ -42,13 +40,12 @@ export default async function handler(req, res) {
   }
   if (req.method !== "GET") return res.status(405).json({ error: "Method not allowed." });
 
-  const blob = await get(REPORT_PATH, { access: "private", useCache: false }).catch(() => null);
-  if (!blob || blob.statusCode !== 200) return res.status(404).json({ error: "No report has been uploaded yet." });
-  const text = await new Response(blob.stream).text();
+  const text = await readText(REPORT_PATH);
+  if (!text) return res.status(404).json({ error: "No report has been uploaded yet." });
   if (req.query.meta) {
     const r = JSON.parse(text);
     return res.status(200).json({ source: r.source, generated: r.generated, uploadedBy: r.uploadedBy || null, sheets: r.sheets.map((s) => s.name) });
   }
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   return res.status(200).send(text);
-}
+});

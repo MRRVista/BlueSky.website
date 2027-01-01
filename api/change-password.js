@@ -1,8 +1,9 @@
 import { getSession, verifyPassword, hashPassword, setUserHash, createSessionCookie, readJson, sameOrigin } from "../lib/auth.js";
+import { guarded } from "../lib/store.js";
 
 const MIN_LENGTH = 8;
 
-export default async function handler(req, res) {
+export default guarded(async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed." });
   if (!sameOrigin(req)) return res.status(403).json({ error: "Request blocked." });
@@ -36,4 +37,4 @@ export default async function handler(req, res) {
   // Re-issue this browser's session; other sessions are signed out by the hash change.
   res.setHeader("Set-Cookie", createSessionCookie(session.email, hash));
   return res.status(200).json({ ok: true });
-}
+});
