@@ -241,16 +241,26 @@
     const files = attachments.filter((a) => a.ready).map((a) => a.ready);
     if (!text.trim() && !files.length) return;
     draft = "";
-    const sentAtt = attachments; attachments = [];
+    const sentAtt = attachments, before = conv && conv.id === convId ? conv : null, shown = before ? before.display.length : 0; attachments = [];
+    let sent = false;
     // Show the message right away.
     conv = conv && conv.id === convId ? { ...conv, display: conv.display.concat([{ role: "user", text, files: files.map((f) => f.name) }]), pending: null } : { id: null, display: [{ role: "user", text, files: files.map((f) => f.name) }] };
     working = files.length ? "Reading the attachments…" : "Thinking…";
     await guarded(async () => {
       try {
         const r = await api({ op: "send", id: convId || undefined, text, files, context: context(currentTab()) });
+        sent = true;
         setConv(r.id);
         await runLoop(r);
-      } catch (e) { if (!convId) attachments = sentAtt; throw e; }
+      } catch (e) {
+        if (sent || e.message === "signed out" || (e.data && e.data.display)) throw e;
+        // The message may have arrived even though the answer didn't. If it isn't in the chat, it goes back in the box with its files.
+        const now = convId ? await getJson(`?id=${encodeURIComponent(convId)}`).catch(() => null) : null;
+        const last = now && (now.display || []).filter((d) => d.role === "user").pop();
+        if (now) conv = now; else conv = before;
+        if (!last || last.text !== text || now.display.length <= shown) { draft = draft ? `${text}\n${draft}` : text; attachments = sentAtt.concat(attachments); }
+        throw e;
+      }
     });
   }
   async function decide(approve, decisions) {
@@ -293,9 +303,10 @@
     try { const r = await getJson(""); history = r.items || []; configured = r.configured; paintHistory(); } catch {}
   }
   async function openConv(id) {
+    if (busy) return;
     await guarded(async () => { working = "Loading…"; const r = await getJson(`?id=${encodeURIComponent(id)}`); conv = r; setConv(r.id); });
   }
-  function newChat() { setConv(null); conv = null; attachments = []; errMsg = ""; paint(); const ta = rootEl && rootEl.querySelector("textarea"); if (ta) ta.focus(); }
+  function newChat() { if (busy) return; setConv(null); conv = null; attachments = []; errMsg = ""; paint(); const ta = rootEl && rootEl.querySelector("textarea"); if (ta) ta.focus(); }
 
   /* ---------------- drawing ---------------- */
   let histEl = null, chipsEl = null, lastCount = 0;
@@ -383,7 +394,7 @@
     }
     if (conv && conv.pending && conv.pending.length && !busy) log.append(approvalCard(conv.pending));
     if (busy) log.append(h("div", { class: "ai-working" }, h("span", { class: "ai-dots" }, h("span"), h("span"), h("span")), working || "Thinking…"));
-    if (errMsg) log.append(h("div", {}, h("p", { class: "ai-err" }, errMsg), conv && conv.id && conv.status === "error" ? h("button", { type: "button", class: "btn-small ghost", onclick: retry }, "Try again") : null));
+    if (errMsg) log.append(h("div", {}, h("p", { class: "ai-err" }, errMsg), conv && conv.id && (conv.status === "error" || conv.status === "continue") ? h("button", { type: "button", class: "btn-small ghost", onclick: retry }, "Try again") : null));
     s.append(log);
 
     // composer

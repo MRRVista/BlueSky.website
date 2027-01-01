@@ -192,7 +192,14 @@ function accountPage(email) {
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
-  const session = await getSession(req);
+  let session;
+  try { session = await getSession(req); }
+  catch (e) {
+    console.error("sign-in check failed", e.message);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Retry-After", "30");
+    return res.status(503).send("<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Blue Sky Investment Group</title><body style=\"font-family:system-ui,sans-serif;padding:3rem 1.5rem;max-width:34rem;margin:auto\"><h1>Back in a moment</h1><p>The site's storage didn't answer. You're still signed in and nothing was changed. Refresh this page in a minute.</p>");
+  }
   if (!session) {
     res.writeHead(302, { Location: "/" });
     return res.end();

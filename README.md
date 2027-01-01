@@ -12,6 +12,12 @@ Blue Sky Investment Group — sign-in page and the 5100 Main Equity Strip report
 | `/api/login`, `/api/logout`, `/api/me`, `/api/change-password` | Auth endpoints |
 | `/api/report` | Report data (signed-in only); POST replaces it with a workbook read on the Upload page |
 
+## Reading and saving data
+`lib/store.js` reads every JSON store. A missing file gives the starting value; a read that fails is tried twice more and then stops the request with "try again" (503), so a storage problem is never mistaken for an empty store and saved over the real one. Wrap a new endpoint in `guarded`. Dates a person sees or that are saved use `isoToday` in `lib/dates.js` (Chicago time). Each page draws into its own container (`freshPage` in `public/report.js`), so a slow page can't replace the one opened after it.
+
+- Ledger signs (`ledgerAmount` in `lib/propfeed.js`): money the usual way round for its category is positive; a refunded expense or returned rent is negative.
+- A tax year that has ended uses what each building took in and paid that year (`yearActual` in `public/propx.js`), not its current 12 months.
+
 ## Accounts
 Only the emails in `lib/auth.js` → `ALLOWED_EMAILS` can sign in.
 

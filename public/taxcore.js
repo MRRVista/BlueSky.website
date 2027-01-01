@@ -185,11 +185,11 @@ export function householdTax(P, T, y) {
   const qbiBase = rentalAllowed - (T.qbiLossCarryforward || 0); // losses from earlier years come off first
   const qbiLossCF = clamp0(-(T.rentalQbi ? qbiBase : -(T.qbiLossCarryforward || 0)));
   if (T.rentalQbi && qbiBase > 0) {
-    const base = 0.2 * qbiBase;
+    const base = (F.qbi.rate / 100) * qbiBase;
     const ubiaCap = (F.qbi.ubiaRate / 100) * ubia;
     const over = clamp0(tiBeforeQbi - F.qbi.threshold[fs]), phase = Math.min(1, over / F.qbi.phaseIn[fs]);
     const limited = base - phase * clamp0(base - ubiaCap);
-    qbi = Math.min(limited, 0.2 * clamp0(tiBeforeQbi - qualDiv - prefGain));
+    qbi = Math.min(limited, (F.qbi.rate / 100) * clamp0(tiBeforeQbi - qualDiv - prefGain));
   }
   const taxable = clamp0(tiBeforeQbi - qbi);
 

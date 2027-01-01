@@ -83,7 +83,7 @@
         const P = ctx.props;
         D.properties = (P ? P.order || Object.keys(P.properties) : []).filter((id) => P.properties[id] && P.properties[id].status === "active").map((id) => {
           const p = P.properties[id], mv = (M.props || []).concat(M.homes || []).find((x) => x.id === id);
-          const cutoff = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10), byCat = {};
+          const cutoff = new Date(Date.now() - 365 * 864e5).toLocaleDateString("en-CA", { timeZone: "America/Chicago" }), byCat = {};
           (p.entries || []).filter((e) => e.date > cutoff).forEach((e) => { byCat[e.category] = (byCat[e.category] || 0) + e.amount; });
           return { id, assetKey: `sys:prop:${id}`, name: p.name, ...(mv && mv.home ? { primaryHome: true } : {}), building: flat(p.building), profile: flat(p.profile), mortgageOnPropertiesTab: p.mortgage ? flat(p.mortgage) : null, model: mv ? flat(mv, ["id", "name"]) : null,
             tenants: (p.tenants || []).filter((t) => t.status === "active").map((t) => ({ name: t.name, suite: t.suite || null, expectedMonthlyRent: t.expected ?? null })),
@@ -102,8 +102,8 @@
     if (window.BSDeals) { try { D.plannedDeals = await window.BSDeals.forCanvass(); } catch (e) { console.error("canvass deals", e); } }
     if (plan) { D.cashFlowAssumptions = plan.assumptions || {}; D.customCashFlows = (plan.items || []).map((i) => flat(i, ["id"])); }
     if (notes) {
-      D.watchItems = (notes.watch || []).map((x) => ({ title: cut(x.title, 200), body: cut(x.body), status: x.status || null, source: x.source || null }));
-      D.discussionTopics = (notes.discussion || []).map((x) => ({ section: x.section, title: cut(x.title, 200), body: cut(x.body, 400) }));
+      D.watchItems = (notes.watch || []).map((x) => ({ title: cut(x.title, 200), body: cut(x.body), status: x.status || null, raiseWith: x.owner || null, latest: cut(x.note) || null }));
+      D.discussionTopics = (notes.discussion || []).map((x) => ({ section: x.section, title: cut(x.title, 200), status: x.status || null, response: cut(x.response, 400) || null, source: cut(x.source, 200) || null }));
     }
     // Keep what is sent to the AI to a size it can read quickly; the tab itself always gets everything.
     return D;

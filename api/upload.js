@@ -1,9 +1,10 @@
 import { getSession, readJson as readBody, sameOrigin } from "../lib/auth.js";
-import { readJson, writeJson, PORTFOLIO_PATH } from "../lib/store.js";
+import { guarded, readJson, writeJson, PORTFOLIO_PATH } from "../lib/store.js";
 import { validateBenchmark } from "../lib/benchmarks.js";
 import { put } from "@vercel/blob";
-import { detectType, parseTransactions, parseRealized, parsePositions, parseIncome, parseBalances, parseCostBasis, exportAccount } from "../lib/schwab.js";
+import { detectType, parseTransactions, realizedYears, mergeRealized, parsePositions, parseIncome, parseBalances, parseCostBasis, exportAccount } from "../lib/schwab.js";
 import { saveLots } from "../lib/schwablots.js";
+import { isoToday } from "../lib/dates.js";
 import { readDocs, newId, safeName, DOCS_PATH } from "../lib/docs.js";
 
 export const config = { api: { bodyParser: { sizeLimit: "4mb" } } };
@@ -36,7 +37,7 @@ function upsertValuation(p, v) {
   p.valuations = p.valuations.filter((x) => x.date !== v.date).concat([v]).sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export default async function handler(req, res) {
+export default guarded(async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   const session = await getSession(req);
   if (!session) return res.status(401).json({ error: "Sign in to upload files." });
@@ -77,9 +78,9 @@ export default async function handler(req, res) {
         if (r.from) p.txRanges = mergeRanges(p.txRanges.concat([{ from: r.from, to: r.to }]));
         results.push({ name, type, ok: true, message: r.from ? `${tx.length} transactions from ${r.from} to ${r.to} now replace the ${r.removed} stored for those dates. Earlier history is kept (${p.transactions.length} in total).` : "No transaction rows found in this file." });
       } else if (type === "realized") {
-        const r = parseRealized(text);
-        p.realized[r.year] = r;
-        results.push({ name, type, ok: true, message: `${r.lots.length} closed lots for ${r.year} (replaces any earlier ${r.year} file).` });
+        const ys = realizedYears(text);
+        for (const r of ys) p.realized[r.year] = mergeRealized(p.realized[r.year], r);
+        results.push({ name, type, ok: true, message: `${ys.map((r) => `${r.lots.length} closed lots for ${r.year}`).join(", ")}. They replace what was on file for the same dates.` });
       } else if (type === "lots") {
         const l = parseCostBasis(text);
         if (!l.lots) { results.push({ name, type, ok: false, message: "This Cost Basis export doesn't list every lot. In Schwab, show the lots for all holdings and export again." }); continue; }
@@ -154,8 +155,8 @@ export default async function handler(req, res) {
         const id = newId();
         const pathname = `docs/${id}/${safeName(a.name)}`;
         const blob = await put(pathname, a.text, { access: "private", addRandomSuffix: false, contentType: "text/csv" });
-        idx.docs.push({ id, pathname, filename: a.name, label: `${TYPE_LABEL[a.type] || "Schwab"} export, ${now.slice(0, 10)}`, category: "Schwab exports",
-          docDate: now.slice(0, 10), notes: "Saved automatically when uploaded.", size: Buffer.byteLength(a.text), contentType: blob.contentType || "text/csv", uploadedBy: session.email, uploadedAt: now, system: true });
+        idx.docs.push({ id, pathname, filename: a.name, label: `${TYPE_LABEL[a.type] || "Schwab"} export, ${isoToday(now)}`, category: "Schwab exports",
+          docDate: isoToday(now), notes: "Saved automatically when uploaded.", size: Buffer.byteLength(a.text), contentType: blob.contentType || "text/csv", uploadedBy: session.email, uploadedAt: now, system: true });
       }
       await writeJson(DOCS_PATH, idx);
     } catch (err) {
@@ -171,4 +172,4 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: "The files were read but couldn't be saved. Try again in a minute.", results });
   }
   return res.status(200).json({ ok: true, results });
-}
+});

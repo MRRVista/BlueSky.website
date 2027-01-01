@@ -179,13 +179,19 @@
   // Tells the layout settings which page is being drawn; returns the tab's name as shown in the bar.
   const opened = (slug, name) => { if (!window.BSLayout) return name; window.BSLayout.opened(slug, name); return window.BSLayout.nameOf(slug, name); };
 
+  // Each page draws into its own container, so one that finishes loading after another tab was opened can't replace it.
+  function freshPage() {
+    const page = el("div", { style: "display:contents" });
+    reportEl.replaceChildren(page);
+    return page;
+  }
   function show(slug) {
     if (!slug && window.BSWealth) slug = "overview"; // the Overview is the landing page
     // A Canvass tab opened by itself, from its own place in the tab bar.
     if (/^canvass:/.test(slug) && window.BSCanvass) {
       setActive(tabsEl.querySelector(`[data-slug="${CSS.escape(slug)}"]`) || [...menuItems.values()].flat().some((o) => o.slug === slug) ? slug : "canvass");
       opened(slug, "");
-      window.BSCanvass.renderOne(slug.slice(8), reportEl);
+      window.BSCanvass.renderOne(slug.slice(8), freshPage());
       document.title = "Canvass | Blue Sky Investment Group";
       return;
     }
@@ -193,8 +199,9 @@
     if (workTab) {
       setActive(workTab.slug);
       const shown = opened(workTab.slug, workTab.name);
-      try { workTab.render(reportEl); }
-      catch (e) { console.error(e); reportEl.replaceChildren(el("p", { class: "report-state" }, "This view couldn't be drawn. Refresh the page to try again.")); }
+      const page = freshPage();
+      try { workTab.render(page); }
+      catch (e) { console.error(e); page.replaceChildren(el("p", { class: "report-state" }, "This view couldn't be drawn. Refresh the page to try again.")); }
       document.title = `${shown} | Blue Sky Investment Group`;
       return;
     }
@@ -207,8 +214,9 @@
       const t = dashTab || window.BSDash.tabs[0];
       setActive(t.slug);
       const shown = opened(t.slug, t.name);
-      try { window.BSDash.render(t.slug, reportEl, analytics); }
-      catch (e) { console.error(e); reportEl.replaceChildren(el("p", { class: "report-state" }, "This view couldn't be drawn. Refresh the page to try again.")); }
+      const page = freshPage();
+      try { window.BSDash.render(t.slug, page, analytics); }
+      catch (e) { console.error(e); page.replaceChildren(el("p", { class: "report-state" }, "This view couldn't be drawn. Refresh the page to try again.")); }
       document.title = `${shown} | Blue Sky Investment Group`;
       return;
     }
@@ -216,9 +224,10 @@
     const sheet = data.sheets.find((s) => s.slug === slug) || data.sheets[0];
     setActive(sheet.slug);
     const shown = opened(sheet.slug, sheet.name);
-    reportEl.replaceChildren(renderSheet(sheet));
+    const page = freshPage();
+    page.append(renderSheet(sheet));
     const meta = el("p", { class: "sheet-meta" }, `From ${data.source}`);
-    reportEl.firstChild.append(meta);
+    page.firstChild.append(meta);
     document.title = `${shown} | Blue Sky Investment Group`;
   }
 
